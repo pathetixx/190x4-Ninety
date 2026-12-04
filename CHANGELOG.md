@@ -14,6 +14,7 @@ Every release, newest first — the same notes the app shows in its update windo
 - The DPI bypass screen has a new "YouTube video" setting: if videos stall, you can pick another bypass method for video servers.
 - Custom strategies now use the new engine's syntax and accept lines and .bat files from Flowseal 2.0.
 - Custom strategies made for the previous engine are marked in the list so you can rebuild them from a built-in strategy.
+- Subscriptions whose provider disguises servers now switch to the full server configs, so those servers connect again and the provider's notice entries disappear from the list.
 
 ## Русский
 
@@ -21,6 +22,7 @@ Every release, newest first — the same notes the app shows in its update windo
 - На экране обхода DPI появилась настройка «Видео YouTube»: если ролики тормозят, можно выбрать другой способ обхода для серверов видео.
 - Свои стратегии теперь пишутся в синтаксисе нового движка и принимают строки и .bat-файлы Flowseal 2.0.
 - Свои стратегии, сделанные для прежнего движка, помечены в списке, чтобы их можно было пересобрать на основе встроенной.
+- Подписки, где провайдер маскирует серверы, теперь переходят на полные конфиги серверов: такие серверы снова подключаются, а служебные записи провайдера пропадают из списка.
 
 ## v0.19.0 — 2026-11-24
 

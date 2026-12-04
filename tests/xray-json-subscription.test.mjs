@@ -198,10 +198,43 @@ test("preferXrayJson: готовый outbound покрывает ссылку н
 
   assert.equal(preferXrayJson([pqLink, hyLink], [pqRaw, hyRaw, xmc]), true);
   assert.equal(
+    preferXrayJson([pqLink, hyLink], [pqRaw, hyRaw]),
+    true,
+    "те же серверы, но маску несёт только JSON",
+  );
+  assert.equal(
     preferXrayJson([{ ...pqLink, type: "xhttp" }], [pqRaw, xmc]),
     false,
     "другой транспорт — другой сервер",
   );
+});
+
+test("подписка без новых серверов всё равно уходит на JSON, если маска есть только там", async () => {
+  globalThis.localStorage = makeStorage();
+  // The panel's shape: the mask rides in the link as `fm`, which links can't carry,
+  // and info entries ("client is outdated", section headers) are copies of a real
+  // server that only the link list has.
+  const fm = encodeURIComponent(JSON.stringify({ tcp: [{ type: "header-custom", settings: { clients: [[{ type: "hex", packet: "1018" }]] } }] }));
+  const pqLink = (name) => `vless://${UUID}@mq.example:1883?security=none&type=tcp&encryption=mlkem768x25519plus.native.0rtt.key&flow=xtls-rprx-vision&fm=${fm}#${encodeURIComponent(name)}`;
+  const links = ["Клиент устарел / не поддерживает JSON", "PQ", "⬇️ Резервы ⬇️"].map(pqLink).join("\n");
+  const pqOutbound = {
+    tag: "proxy",
+    protocol: "vless",
+    settings: { address: "mq.example", port: 1883, id: UUID, flow: "xtls-rprx-vision", encryption: "mlkem768x25519plus.native.0rtt.key" },
+    streamSettings: {
+      network: "tcp",
+      security: "none",
+      finalmask: { tcp: [{ type: "header-custom", settings: { clients: [[{ type: "hex", packet: "1018" }]] } }] },
+    },
+  };
+  invokeHandler = async (cmd, args) => {
+    if (args.format === XRAY_JSON_FORMAT) return { status: 200, body: JSON.stringify([config("PQ", pqOutbound)]) };
+    return { status: 200, body: Buffer.from(links).toString("base64") };
+  };
+  const sub = await addSubscriptionFromUrl("https://panel.example/sub/fm");
+  assert.equal(sub.xrayJson.use, true);
+  assert.deepEqual(sub.profiles.map((p) => p.name), ["PQ"], "инфо-записи панели уходят вместе со списком ссылок");
+  assert.equal(sub.profiles[0].proto, "xray");
 });
 
 test("подписка с маскированными ML-KEM серверами переходит на JSON", async () => {

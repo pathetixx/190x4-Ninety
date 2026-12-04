@@ -42,7 +42,7 @@ export const XRAY_JSON_FORMAT = "xray-json";
 export const XRAY_JSON_RECHECK_MS = 7 * 24 * 60 * 60 * 1000;
 // Version of the rule that compares the two formats. A remembered "no" taken by an
 // older rule is rechecked on the next update instead of waiting out the week.
-export const XRAY_JSON_DECISION_VERSION = 2;
+export const XRAY_JSON_DECISION_VERSION = 3;
 
 const invoke = localizedInvoke(window.__TAURI__?.core?.invoke)
   ?? (() => Promise.reject(new Error("Tauri invoke недоступен")));
@@ -474,9 +474,16 @@ function looseNodeKey(node) {
 
 /**
  * Whether to take xray JSON instead of the link list: only if it has EVERYTHING that
- * was in the list, and something extra. JSON can't do some protocols (TUIC,
+ * was in the list, and something the list loses. JSON can't do some protocols (TUIC,
  * AnyTLS, Naive…), and the panel simply doesn't serve them to JSON clients — such
  * an exchange would lose servers rather than add them.
+ *
+ * "Something the list loses" is either a server the links lack or a whole Xray
+ * outbound. The importer keeps an outbound whole only for what a link can't carry
+ * (finalmask and the like), so the matching link reaches that server without it:
+ * panels now put the mask into the link as an `fm` parameter, the server sets of
+ * both formats become equal, and comparing servers alone kept such subscriptions
+ * on links that can't connect.
  */
 export function preferXrayJson(linkProfiles, jsonProfiles) {
   const json = Array.isArray(jsonProfiles) ? jsonProfiles : [];
@@ -485,7 +492,7 @@ export function preferXrayJson(linkProfiles, jsonProfiles) {
   const jsonKeys = new Set(json.map(looseNodeKey));
   if (!links.every(node => jsonKeys.has(looseNodeKey(node)))) return false;
   const linkKeys = new Set(links.map(looseNodeKey));
-  return json.some(node => !linkKeys.has(looseNodeKey(node)));
+  return json.some(node => profileProto(node) === "xray" || !linkKeys.has(looseNodeKey(node)));
 }
 
 /**
