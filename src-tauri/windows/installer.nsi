@@ -1,4 +1,5 @@
-Unicode true
+Target {{installer_target}}
+Unicode {{unicode}}
 ManifestDPIAware true
 ; Add in `dpiAwareness` `PerMonitorV2` to manifest for Windows 10 1607+ (note this should not affect lower versions since they should be able to ignore this and pick up `dpiAware` `true` set by `ManifestDPIAware true`)
 ; Currently undocumented on NSIS's website but is in the Docs folder of source tree, see
@@ -17,13 +18,16 @@ ManifestDPIAwareness PerMonitorV2
 ; see https://github.com/tauri-apps/tauri/pull/15422#discussion_r3289239624
 {{#if signed_plugins_path}}
 !addplugindir "{{signed_plugins_path}}"
+{{else}}
+{{#each additional_plugins_paths}}
+!addplugindir "{{this}}"
+{{/each}}
 {{/if}}
 
 !include MUI2.nsh
 !include FileFunc.nsh
 !include x64.nsh
 !include WordFunc.nsh
-!include "utils.nsh"
 !include "FileAssociation.nsh"
 !include "Win\COM.nsh"
 !include "Win\Propkey.nsh"
@@ -32,7 +36,11 @@ ManifestDPIAwareness PerMonitorV2
 ${StrCase}
 ${StrLoc}
 
-!define WEBVIEW2APPGUID "{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}"
+; The tauri directory, i.e. the one holding `tauri.conf.json`, so that a hook
+; can point at a file kept next to the config.
+{{#if tauri_dir}}
+!define TAURIDIR "{{tauri_dir}}"
+{{/if}}
 
 !define MANUFACTURER "{{manufacturer}}"
 !define PRODUCTNAME "{{product_name}}"
@@ -52,7 +60,6 @@ ${StrLoc}
 !define COPYRIGHT "{{copyright}}"
 !define OUTFILE "{{out_file}}"
 !define ARCH "{{arch}}"
-!define ADDITIONALPLUGINSPATH "{{additional_plugins_path}}"
 !define ALLOWDOWNGRADES "{{allow_downgrades}}"
 !define DISPLAYLANGUAGESELECTOR "{{display_language_selector}}"
 !define INSTALLWEBVIEW2MODE "{{install_webview2_mode}}"
@@ -60,18 +67,35 @@ ${StrLoc}
 !define WEBVIEW2BOOTSTRAPPERPATH "{{webview2_bootstrapper_path}}"
 !define WEBVIEW2INSTALLERPATH "{{webview2_installer_path}}"
 !define MINIMUMWEBVIEW2VERSION "{{minimum_webview2_version}}"
-!define UNINSTKEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\${PRODUCTNAME}"
+!define WINDOWSUNINSTKEY "Software\Microsoft\Windows\CurrentVersion\Uninstall"
+!define UNINSTKEY "${WINDOWSUNINSTKEY}\${PRODUCTNAME}"
 !define MANUKEY "Software\${MANUFACTURER}"
 !define MANUPRODUCTKEY "${MANUKEY}\${PRODUCTNAME}"
 !define UNINSTALLERSIGNCOMMAND "{{uninstaller_sign_cmd}}"
 !define ESTIMATEDSIZE "{{estimated_size}}"
 !define STARTMENUFOLDER "{{start_menu_folder}}"
 
-Var PassiveMode
-Var UpdateMode
-Var NoShortcutMode
-Var WixMode
+; Command line flags, set to 1 when the flag was passed to the installer
+Var PassiveMode    ; /P
+Var UpdateMode     ; /UPDATE
+Var NoShortcutMode ; /NS
+
+; Start menu folder picked in the start menu page,
+; also used by the uninstaller to find the shortcut to delete
+Var AppStartMenuFolder
+
+; Uninstall registry key of a previous WiX installation,
+; empty when we are not migrating away from WiX
+Var WixUninstallKey
+
+; Install directory of a previous installation, read from the registry
+Var PreviousInstallDir
+
+; Main binary name of a previous installation, read from the registry.
+; We used to use the product name as main binary name,
+; so this is not necessarily `${MAINBINARYNAME}.exe`
 Var OldMainBinaryName
+
 ; Existing installs must stay in their registered directory. A fresh install
 ; defaults to Program Files when the current token can write there.
 Var NinetyPrevPerUser
@@ -88,6 +112,19 @@ Var NinetyVersionCompare
 ; of an update/rollback ("uninstall before installing"), not to remove Ninety.
 ; Then the user's autostart and link handlers are kept.
 Var NinetyReinstallMode
+
+; Macros and variables only, with no instructions and no dependency on installer
+; state, so that they stay safe to include from anywhere in a template
+!include "console.nsh"
+!include "context.nsh"
+!include "dpi.nsh"
+!include "process.nsh"
+!include "shell.nsh"
+
+; Functions built on top of the macros above. They read `$AppStartMenuFolder`,
+; `$WixUninstallKey`, `$UpdateMode`, `$NoShortcutMode` and `$OldMainBinaryName`,
+; so this stays below those declarations.
+!include "shortcuts.nsh"
 
 ; A flat kernel-object name avoids accidental namespace separators in NSIS
 ; strings. Keep creation in one macro so setup, maintenance and uninstall all
@@ -156,9 +193,6 @@ VIAddVersionKey "LegalCopyright" "${COPYRIGHT}"
 VIAddVersionKey "FileVersion" "${VERSION}"
 VIAddVersionKey "ProductVersion" "${VERSION}"
 
-# additional plugins
-!addplugindir "${ADDITIONALPLUGINSPATH}"
-
 ; Uninstaller signing command
 !if "${UNINSTALLERSIGNCOMMAND}" != ""
   !uninstfinalize '${UNINSTALLERSIGNCOMMAND}'
@@ -185,14 +219,16 @@ VIAddVersionKey "ProductVersion" "${VERSION}"
   !define MULTIUSER_INSTALLMODE_DEFAULT_REGISTRY_KEY "${UNINSTKEY}"
   !define MULTIUSER_INSTALLMODE_DEFAULT_REGISTRY_VALUENAME "CurrentUser"
   !define MULTIUSER_INSTALLMODEPAGE_SHOWUSERNAME
-  !define MULTIUSER_INSTALLMODE_FUNCTION RestorePreviousInstallLocation
+  !define MULTIUSER_INSTALLMODE_FUNCTION SetMultiUserInstallLocation
   !define MULTIUSER_EXECUTIONLEVEL Highest
   !include MultiUser.nsh
 !endif
 
-; Installer icon
+; Installer icon, unless an installer hook already defined one
 !if "${INSTALLERICON}" != ""
-  !define MUI_ICON "${INSTALLERICON}"
+  !ifndef MUI_ICON
+    !define MUI_ICON "${INSTALLERICON}"
+  !endif
 !endif
 
 ; Installer sidebar image
@@ -217,9 +253,11 @@ VIAddVersionKey "ProductVersion" "${VERSION}"
   !define MUI_HEADERIMAGE_UNBITMAP "${UNINSTALLERHEADERIMAGE}"
 !endif
 
-; Uninstaller icon
+; Uninstaller icon, unless an installer hook already defined one
 !if "${UNINSTALLERICON}" != ""
-  !define MUI_UNICON "${UNINSTALLERICON}"
+  !ifndef MUI_UNICON
+    !define MUI_UNICON "${UNINSTALLERICON}"
+  !endif
 !endif
 
 ; Define registry key to store installer language
@@ -272,16 +310,24 @@ FunctionEnd
 !endif
 
 ; 5. Custom page to ask user if he wants to reinstall/uninstall
-;    only if a previous installation was detected
+;    only if a previous installation was detected.
+;
+;    The stock `pages\reinstall.nsh` is not included: this page is drawn by
+;    Kurogane and carries the operation-mutex handoff and the reinstall flag.
 Var ReinstallPageCheck
 Var ReinstallPageDialog
+; Header subtext shown when upgrading or downgrading
+Var ChooseHowToInstallText
+; Whether the previous installation is an `$(older)` or an `$(unknown)` version,
+; interpolated into the `olderOrUnknownVersionInstalled` language string
+Var ExistingVersionKind
 Page custom PageReinstall PageLeaveReinstall
 Function PageReinstall
   ; Uninstall previous WiX installation if exists.
   ;
   ; A WiX installer stores the installation info in registry
   ; using a UUID and so we have to loop through all keys under
-  ; `HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall`
+  ; `HKLM\${WINDOWSUNINSTKEY}`
   ; and check if `DisplayName` and `Publisher` keys match ${PRODUCTNAME} and ${MANUFACTURER}
   ;
   ; This has a potential issue that there maybe another installation that matches
@@ -290,18 +336,17 @@ Function PageReinstall
   ; and they can chose to abort it if doesn't make sense.
   StrCpy $0 0
   wix_loop:
-    EnumRegKey $1 HKLM "SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall" $0
+    EnumRegKey $1 HKLM "${WINDOWSUNINSTKEY}" $0
     StrCmp $1 "" wix_loop_done ; Exit loop if there is no more keys to loop on
     IntOp $0 $0 + 1
-    ReadRegStr $R0 HKLM "SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\$1" "DisplayName"
-    ReadRegStr $R1 HKLM "SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\$1" "Publisher"
+    ReadRegStr $R0 HKLM "${WINDOWSUNINSTKEY}\$1" "DisplayName"
+    ReadRegStr $R1 HKLM "${WINDOWSUNINSTKEY}\$1" "Publisher"
     StrCmp "$R0$R1" "${PRODUCTNAME}${MANUFACTURER}" 0 wix_loop
-    ReadRegStr $R0 HKLM "SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\$1" "UninstallString"
+    ReadRegStr $R0 HKLM "${WINDOWSUNINSTKEY}\$1" "UninstallString"
     ${StrCase} $R1 $R0 "L"
     ${StrLoc} $R0 $R1 "msiexec" ">"
     StrCmp $R0 0 0 wix_loop_done
-    StrCpy $WixMode 1
-    StrCpy $R6 "SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\$1"
+    StrCpy $WixUninstallKey "${WINDOWSUNINSTKEY}\$1"
     Goto compare_version
   wix_loop_done:
 
@@ -313,16 +358,24 @@ Function PageReinstall
   ; Compare this installar version with the existing installation
   ; and modify the messages presented to the user accordingly
   compare_version:
-  StrCpy $R4 "$(older)"
-  ${If} $WixMode = 1
-    ReadRegStr $R0 HKLM "$R6" "DisplayVersion"
+  StrCpy $ExistingVersionKind "$(older)"
+  ${If} $WixUninstallKey != ""
+    ReadRegStr $R0 HKLM "$WixUninstallKey" "DisplayVersion"
   ${Else}
     ReadRegStr $R0 SHCTX "${UNINSTKEY}" "DisplayVersion"
   ${EndIf}
-  ${IfThen} $R0 == "" ${|} StrCpy $R4 "$(unknown)" ${|}
+  ${IfThen} $R0 == "" ${|} StrCpy $ExistingVersionKind "$(unknown)" ${|}
+  ; Language files older than Tauri CLI 2.13 interpolate `$R4` instead
+  StrCpy $R4 "$ExistingVersionKind"
 
   nsis_tauri_utils::SemverCompare "${VERSION}" $R0
   Pop $R0
+
+  ; Read the install choice header through `$ChooseHowToInstallText` so a custom language
+  ; file that only defines the misspelled `choowHowToInstall` still shows its own text
+  StrCpy $ChooseHowToInstallText "$(chooseHowToInstall)"
+  ${IfThen} $ChooseHowToInstallText == "" ${|} StrCpy $ChooseHowToInstallText "$(choowHowToInstall)" ${|}
+
   ; Reinstalling the same version
   ${If} $R0 = 0
     StrCpy $R1 "$(alreadyInstalledLong)"
@@ -338,7 +391,7 @@ Function PageReinstall
     StrCpy $R3 "$(dontUninstall)"
     StrCpy $R7 "$(KMaintenanceReplaceDescription)"
     StrCpy $R8 "$(KMaintenanceKeepDescription)"
-    !insertmacro MUI_HEADER_TEXT "$(alreadyInstalled)" "$(choowHowToInstall)"
+    !insertmacro MUI_HEADER_TEXT "$(alreadyInstalled)" "$ChooseHowToInstallText"
   ; Downgrading
   ${ElseIf} $R0 = -1
     StrCpy $R1 "$(newerVersionInstalled)"
@@ -350,14 +403,14 @@ Function PageReinstall
     !else
       StrCpy $R3 "$(dontUninstallDowngrade)"
     !endif
-    !insertmacro MUI_HEADER_TEXT "$(alreadyInstalled)" "$(choowHowToInstall)"
+    !insertmacro MUI_HEADER_TEXT "$(alreadyInstalled)" "$ChooseHowToInstallText"
   ${Else}
     Abort
   ${EndIf}
 
   ; Skip showing the page if passive
   ;
-  ; Note that we don't call this earlier at the begining
+  ; Note that we don't call this earlier at the beginning
   ; of this function because we need to populate some variables
   ; related to current installed version if detected and whether
   ; we are downgrading or not.
@@ -404,7 +457,7 @@ Function PageLeaveReinstall
   ${NSD_GetState} $R2 $R1
 
   ; If migrating from Wix, always uninstall
-  ${If} $WixMode = 1
+  ${If} $WixUninstallKey != ""
     Goto reinst_uninstall
   ${EndIf}
 
@@ -449,11 +502,11 @@ Function PageLeaveReinstall
       StrCpy $NinetyInstallerMutex 0
     ${EndIf}
 
-    ${If} $WixMode = 1
-      ReadRegStr $R1 HKLM "$R6" "UninstallString"
+    ${If} $WixUninstallKey != ""
+      ReadRegStr $R1 HKLM "$WixUninstallKey" "UninstallString"
       ExecWait '$R1' $0
     ${Else}
-      ReadRegStr $4 SHCTX "${MANUPRODUCTKEY}" ""
+      ReadRegStr $PreviousInstallDir SHCTX "${MANUPRODUCTKEY}" ""
       ReadRegStr $R1 SHCTX "${UNINSTKEY}" "UninstallString"
       ${IfThen} $UpdateMode = 1 ${|} StrCpy $R1 "$R1 /UPDATE" ${|} ; append /UPDATE
       ${IfThen} $PassiveMode = 1 ${|} StrCpy $R1 "$R1 /P" ${|} ; append /P
@@ -461,7 +514,7 @@ Function PageLeaveReinstall
       ; a removal: otherwise every manual update would turn off autostart and
       ; link handling. Removing the same version ($R0 = 0) doesn't get the flag.
       ${IfThen} $R0 <> 0 ${|} StrCpy $R1 "$R1 /NINETYREINSTALL" ${|}
-      StrCpy $R1 "$R1 _?=$4" ; append uninstall directory
+      StrCpy $R1 "$R1 _?=$PreviousInstallDir" ; append uninstall directory
       ExecWait '$R1' $0
     ${EndIf}
     ${If} ${Errors}
@@ -484,7 +537,7 @@ Function PageLeaveReinstall
     ${If} $0 <> 0
     ${OrIf} ${FileExists} "$INSTDIR\${MAINBINARYNAME}.exe"
       ; User cancelled wix uninstaller? return to select un/reinstall page
-      ${If} $WixMode = 1
+      ${If} $WixUninstallKey != ""
       ${AndIf} $0 = 1602
         Abort
       ${EndIf}
@@ -494,7 +547,7 @@ Function PageLeaveReinstall
         Abort
       ${EndIf}
 
-      ; Other erros? show generic error message and return to select un/reinstall page
+      ; Other errors? show generic error message and return to select un/reinstall page
       MessageBox MB_ICONEXCLAMATION "$(unableToUninstall)"
       Abort
     ${EndIf}
@@ -502,16 +555,16 @@ Function PageLeaveReinstall
     ; The NSIS uninstaller was run in place (`_?=`), so it cannot delete itself
     ; and the install directory, clean them up here once the uninstall succeeded
     ; https://nsis.sourceforge.io/Docs/Chapter3.html#:~:text=path%20contains%20spaces.-,3.2.3%20Examples,-installer.exe%20/NCRC
-    ${If} $WixMode = 0
-    ${AndIf} $4 != ""
-      Delete "$4\uninstall.exe"
-      RMDir "$4"
+    ${If} $WixUninstallKey == ""
+    ${AndIf} $PreviousInstallDir != ""
+      Delete "$PreviousInstallDir\uninstall.exe"
+      RMDir "$PreviousInstallDir"
     ${EndIf}
 
     ; "Remove Ninety" chosen for the installed version is a removal, not the
     ; first half of a reinstall: the wizard used to carry on and install the
     ; application that had just been removed.
-    ${If} $WixMode = 0
+    ${If} $WixUninstallKey == ""
     ${AndIf} $R0 = 0
       Quit
     ${EndIf}
@@ -519,7 +572,6 @@ Function PageLeaveReinstall
 FunctionEnd
 
 ; 6. Start menu shortcut page
-Var AppStartMenuFolder
 !if "${STARTMENUFOLDER}" != ""
   !define MUI_PAGE_CUSTOMFUNCTION_PRE SkipIfPassive
   !define MUI_STARTMENUPAGE_DEFAULTFOLDER "${STARTMENUFOLDER}"
@@ -551,6 +603,10 @@ FunctionEnd
 !define MUI_FINISHPAGE_RUN_FUNCTION RunMainBinary
 !define MUI_PAGE_CUSTOMFUNCTION_PRE SkipIfPassive
 !define MUI_PAGE_CUSTOMFUNCTION_SHOW NinetyFinishShow
+; Allow hooks to `!undef` or redefine the finish page defines above
+!ifmacrodef NSIS_HOOK_PREFINISHPAGE
+  !insertmacro NSIS_HOOK_PREFINISHPAGE
+!endif
 !insertmacro MUI_PAGE_FINISH
 Function NinetyFinishShow
   !insertmacro KuroganeKnownFullWindowPageShowImpl "" $mui.FinishPage $mui.FinishPage.Image $mui.FinishPage.Title $mui.FinishPage.Text Finish
@@ -564,6 +620,9 @@ FunctionEnd
 
 ; Uninstaller Pages
 ; 1. Confirm uninstall page
+;
+;    The stock `pages\uninstall-confirm.nsh` is not included: Kurogane draws
+;    the `Delete app data` checkbox itself.
 Var DeleteAppDataCheckbox
 Var DeleteAppDataCheckboxState
 !define MUI_PAGE_CUSTOMFUNCTION_SHOW un.ConfirmShow
@@ -591,8 +650,14 @@ Function un.NinetyFinishShow
 FunctionEnd
 
 ;Languages
+; PageReinstall reads the misspelled `choowHowToInstall` as a fallback, and makensis warns
+; about a language string that is read but never set, so default it to an empty string for
+; every language. This runs before the language files are included, so a custom language
+; file that only defines the old spelling overrides the default and the fallback shows its
+; text. `0` as the language id means the language inserted right above.
 {{#each languages}}
 !insertmacro MUI_LANGUAGE "{{this}}"
+LangString choowHowToInstall 0 ""
 {{/each}}
 !insertmacro MUI_RESERVEFILE_LANGDLL
 {{#each language_files}}
@@ -695,7 +760,7 @@ Function .onInit
   ; an empty variable. The context (SHCTX) is already final by this point.
   ReadRegStr $0 SHCTX "${UNINSTKEY}" "DisplayVersion"
   ${If} $0 == ""
-    StrCpy $NinetyVersionCompare 1   ; установленной версии нет — обычная установка
+    StrCpy $NinetyVersionCompare 1   ; no installed version: a regular install
   ${Else}
     nsis_tauri_utils::SemverCompare "${VERSION}" $0
     Pop $NinetyVersionCompare
@@ -710,12 +775,7 @@ Function .onInit
     ; If downgrading
     ${If} $NinetyVersionCompare = -1
       ${If} ${Silent}
-        System::Call 'kernel32::AttachConsole(i -1)i.r0'
-        ${If} $0 <> 0
-          System::Call 'kernel32::GetStdHandle(i -11)i.r0'
-          System::call 'kernel32::SetConsoleTextAttribute(i r0, i 0x0004)' ; set red color
-          FileWrite $0 "$(silentDowngrades)"
-        ${EndIf}
+        !insertmacro WriteErrorToConsole "$(silentDowngrades)"
       ${Else}
         MessageBox MB_ICONSTOP "$(silentDowngrades)"
       ${EndIf}
@@ -725,19 +785,57 @@ Function .onInit
   !endif
 FunctionEnd
 
+; Installs or updates the WebView2 runtime. The stock `webview2.nsh` is not
+; included: this copy of its section also advances the Kurogane progress bar and
+; leaves a passive (OTA) run instead of stranding a window nothing can dismiss.
+; Sections run in the order they are declared, so this stays above `Section Install`.
+!define WEBVIEW2APPGUID "{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}"
+
+; Version of the installed runtime, empty if it is not installed
+Var Webview2Version
+
+; Values interpolated into the `webview2DownloadError` and `webview2InstallError`
+; language strings, declared whatever the install mode because NSIS prints the
+; variable name instead of its value when a language string interpolates a
+; variable that the build never declares
+Var Webview2DownloadResult
+Var Webview2InstallExitCode
+
+; An empty install mode means the runtime is shipped next to the app or skipped,
+; so there is no installer to run
+!if "${INSTALLWEBVIEW2MODE}" != ""
+  ; Path of the bootstrapper or offline installer to run
+  Var Webview2InstallerPath
+!endif
+
+!if "${MINIMUMWEBVIEW2VERSION}" != ""
+  ; Whether the installed runtime is older than ${MINIMUMWEBVIEW2VERSION}
+  Var Webview2VersionCompare
+
+  ; Path of the Edge updater, used to update an outdated runtime
+  Var EdgeUpdatePath
+!endif
+
 Section WebView2
   Call KuroganeProgressTick
+  ; The `webview2DownloadError` and `webview2InstallError` language strings
+  ; interpolate the variables below, but only some install modes set them.
+  ; NSIS does not count language string interpolation as a reference, so without
+  ; a value it warns about them never being written (warning 6001)
+  StrCpy $Webview2DownloadResult ""
+  StrCpy $Webview2InstallExitCode ""
+
   ; Check if Webview2 is already installed and skip this section
   ${If} ${RunningX64}
-    ReadRegStr $4 HKLM "SOFTWARE\WOW6432Node\Microsoft\EdgeUpdate\Clients\${WEBVIEW2APPGUID}" "pv"
+    ReadRegStr $Webview2Version HKLM "SOFTWARE\WOW6432Node\Microsoft\EdgeUpdate\Clients\${WEBVIEW2APPGUID}" "pv"
   ${Else}
-    ReadRegStr $4 HKLM "SOFTWARE\Microsoft\EdgeUpdate\Clients\${WEBVIEW2APPGUID}" "pv"
+    ReadRegStr $Webview2Version HKLM "SOFTWARE\Microsoft\EdgeUpdate\Clients\${WEBVIEW2APPGUID}" "pv"
   ${EndIf}
-  ${If} $4 == ""
-    ReadRegStr $4 HKCU "SOFTWARE\Microsoft\EdgeUpdate\Clients\${WEBVIEW2APPGUID}" "pv"
+  ${If} $Webview2Version == ""
+    ReadRegStr $Webview2Version HKCU "SOFTWARE\Microsoft\EdgeUpdate\Clients\${WEBVIEW2APPGUID}" "pv"
   ${EndIf}
 
-  ${If} $4 == ""
+  ${If} $Webview2Version == ""
     ; Webview2 installation
     ;
     ; Skip if updating
@@ -746,68 +844,67 @@ Section WebView2
         Delete "$TEMP\MicrosoftEdgeWebview2Setup.exe"
         DetailPrint "$(webview2Downloading)"
         NSISdl::download "https://go.microsoft.com/fwlink/p/?LinkId=2124703" "$TEMP\MicrosoftEdgeWebview2Setup.exe"
-        Pop $0
-        ${If} $0 == "success"
+        Pop $Webview2DownloadResult
+        ; Language files older than Tauri CLI 2.13 interpolate `$0` instead
+        StrCpy $0 "$Webview2DownloadResult"
+        ${If} $Webview2DownloadResult == "success"
           DetailPrint "$(webview2DownloadSuccess)"
         ${Else}
           DetailPrint "$(webview2DownloadError)"
           ${IfThen} $PassiveMode = 1 ${|} Quit ${|}
           Abort "$(webview2AbortError)"
         ${EndIf}
-        StrCpy $6 "$TEMP\MicrosoftEdgeWebview2Setup.exe"
-        Goto install_webview2
-      !endif
-
-      !if "${INSTALLWEBVIEW2MODE}" == "embedBootstrapper"
+        StrCpy $Webview2InstallerPath "$TEMP\MicrosoftEdgeWebview2Setup.exe"
+      !else if "${INSTALLWEBVIEW2MODE}" == "embedBootstrapper"
         Delete "$TEMP\MicrosoftEdgeWebview2Setup.exe"
         File "/oname=$TEMP\MicrosoftEdgeWebview2Setup.exe" "${WEBVIEW2BOOTSTRAPPERPATH}"
-        DetailPrint "$(installingWebview2)"
-        StrCpy $6 "$TEMP\MicrosoftEdgeWebview2Setup.exe"
-        Goto install_webview2
-      !endif
-
-      !if "${INSTALLWEBVIEW2MODE}" == "offlineInstaller"
+        StrCpy $Webview2InstallerPath "$TEMP\MicrosoftEdgeWebview2Setup.exe"
+      !else if "${INSTALLWEBVIEW2MODE}" == "offlineInstaller"
         Delete "$TEMP\MicrosoftEdgeWebView2RuntimeInstaller.exe"
         File "/oname=$TEMP\MicrosoftEdgeWebView2RuntimeInstaller.exe" "${WEBVIEW2INSTALLERPATH}"
-        DetailPrint "$(installingWebview2)"
-        StrCpy $6 "$TEMP\MicrosoftEdgeWebView2RuntimeInstaller.exe"
-        Goto install_webview2
+        StrCpy $Webview2InstallerPath "$TEMP\MicrosoftEdgeWebView2RuntimeInstaller.exe"
       !endif
 
-      Goto webview2_done
-
-      install_webview2:
+      ; Run the installer the branch above prepared
+      !if "${INSTALLWEBVIEW2MODE}" != ""
         DetailPrint "$(installingWebview2)"
-        ; $6 holds the path to the webview2 installer
-        ExecWait "$6 ${WEBVIEW2INSTALLERARGS} /install" $1
-        ${If} $1 = 0
+        ExecWait "$Webview2InstallerPath ${WEBVIEW2INSTALLERARGS} /install" $Webview2InstallExitCode
+        ; Language files older than Tauri CLI 2.13 interpolate `$1` instead
+        StrCpy $1 "$Webview2InstallExitCode"
+        ${If} $Webview2InstallExitCode = 0
           DetailPrint "$(webview2InstallSuccess)"
         ${Else}
           DetailPrint "$(webview2InstallError)"
           ${IfThen} $PassiveMode = 1 ${|} Quit ${|}
           Abort "$(webview2AbortError)"
         ${EndIf}
-      webview2_done:
+      !endif
     ${EndIf}
   ${Else}
+    ; Webview2 update
+    ;
+    ; The runtime is installed, but it may be older than the version the app
+    ; needs, so bring it up to ${MINIMUMWEBVIEW2VERSION} through the Edge updater
     !if "${MINIMUMWEBVIEW2VERSION}" != ""
-      ${VersionCompare} "${MINIMUMWEBVIEW2VERSION}" "$4" $R0
-      ${If} $R0 = 1
+      ${VersionCompare} "${MINIMUMWEBVIEW2VERSION}" "$Webview2Version" $Webview2VersionCompare
+      ${If} $Webview2VersionCompare = 1
         update_webview:
           DetailPrint "$(installingWebview2)"
           ${If} ${RunningX64}
-            ReadRegStr $R1 HKLM "SOFTWARE\WOW6432Node\Microsoft\EdgeUpdate" "path"
+            ReadRegStr $EdgeUpdatePath HKLM "SOFTWARE\WOW6432Node\Microsoft\EdgeUpdate" "path"
           ${Else}
-            ReadRegStr $R1 HKLM "SOFTWARE\Microsoft\EdgeUpdate" "path"
+            ReadRegStr $EdgeUpdatePath HKLM "SOFTWARE\Microsoft\EdgeUpdate" "path"
           ${EndIf}
-          ${If} $R1 == ""
-            ReadRegStr $R1 HKCU "SOFTWARE\Microsoft\EdgeUpdate" "path"
+          ${If} $EdgeUpdatePath == ""
+            ReadRegStr $EdgeUpdatePath HKCU "SOFTWARE\Microsoft\EdgeUpdate" "path"
           ${EndIf}
-          ${If} $R1 != ""
+          ${If} $EdgeUpdatePath != ""
             ; Chromium updater docs: https://source.chromium.org/chromium/chromium/src/+/main:docs/updater/user_manual.md
             ; Modified from "HKEY_LOCAL_MACHINE\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\Microsoft EdgeWebView\ModifyPath"
-            ExecWait `"$R1" /install appguid=${WEBVIEW2APPGUID}&needsadmin=true` $1
-            ${If} $1 = 0
+            ExecWait `"$EdgeUpdatePath" /install appguid=${WEBVIEW2APPGUID}&needsadmin=true` $Webview2InstallExitCode
+            ; Language files older than Tauri CLI 2.13 interpolate `$1` instead
+            StrCpy $1 "$Webview2InstallExitCode"
+            ${If} $Webview2InstallExitCode = 0
               DetailPrint "$(webview2InstallSuccess)"
             ${Else}
               MessageBox MB_ICONEXCLAMATION|MB_ABORTRETRYIGNORE "$(webview2InstallError)" IDIGNORE ignore IDRETRY update_webview
@@ -820,6 +917,12 @@ Section WebView2
   ${EndIf}
   Call KuroganeProgressTick
 SectionEnd
+
+; Size of the installation in KB and the amount of files and directories
+; it contains, only the size is used but `${GetSize}` needs all three
+Var InstalledSize
+Var InstalledFileCount
+Var InstalledDirCount
 
 Section Install
   Call KuroganeProgressTick
@@ -861,7 +964,7 @@ Section Install
   ; Create file associations
   {{#each file_associations as |association| ~}}
     {{#each association.ext as |ext| ~}}
-       !insertmacro APP_ASSOCIATE "{{ext}}" "{{or association.name ext}}" "{{association-description association.description ext}}" "$INSTDIR\${MAINBINARYNAME}.exe,0" "Open with ${PRODUCTNAME}" "$INSTDIR\${MAINBINARYNAME}.exe $\"%1$\""
+       !insertmacro APP_ASSOCIATE "{{ext}}" "{{or association.name ext}}" "{{association-description association.description ext}}" "$\"$INSTDIR\${MAINBINARYNAME}.exe$\",0" "Open with ${PRODUCTNAME}" "$\"$INSTDIR\${MAINBINARYNAME}.exe$\" $\"%1$\""
     {{/each}}
   {{/each}}
 
@@ -906,10 +1009,10 @@ Section Install
   WriteRegDWORD SHCTX "${UNINSTKEY}" "NoModify" "1"
   WriteRegDWORD SHCTX "${UNINSTKEY}" "NoRepair" "1"
 
-  ${GetSize} "$INSTDIR" "/M=uninstall.exe /S=0K /G=0" $0 $1 $2
-  IntOp $0 $0 + ${ESTIMATEDSIZE}
-  IntFmt $0 "0x%08X" $0
-  WriteRegDWORD SHCTX "${UNINSTKEY}" "EstimatedSize" "$0"
+  ${GetSize} "$INSTDIR" "/M=uninstall.exe /S=0K /G=0" $InstalledSize $InstalledFileCount $InstalledDirCount
+  IntOp $InstalledSize $InstalledSize + ${ESTIMATEDSIZE}
+  IntFmt $InstalledSize "0x%08X" $InstalledSize
+  WriteRegDWORD SHCTX "${UNINSTKEY}" "EstimatedSize" "$InstalledSize"
 
   !if "${HOMEPAGE}" != ""
     WriteRegStr SHCTX "${UNINSTKEY}" "URLInfoAbout" "${HOMEPAGE}"
@@ -987,6 +1090,12 @@ Function un.onInit
   ${EndIf}
 FunctionEnd
 
+{{#if deep_link_protocols}}
+; Command a deep link protocol is registered to open,
+; used to check whether the protocol belongs to this app
+Var DeepLinkCommand
+{{/if}}
+
 Section Uninstall
   Call un.KuroganeProgressTick
 
@@ -1021,8 +1130,8 @@ Section Uninstall
 
   ; Delete deep links
   {{#each deep_link_protocols as |protocol| ~}}
-    ReadRegStr $R7 SHCTX "Software\Classes\\{{protocol}}\shell\open\command" ""
-    ${If} $R7 == "$\"$INSTDIR\${MAINBINARYNAME}.exe$\" $\"%1$\""
+    ReadRegStr $DeepLinkCommand SHCTX "Software\Classes\\{{protocol}}\shell\open\command" ""
+    ${If} $DeepLinkCommand == "$\"$INSTDIR\${MAINBINARYNAME}.exe$\" $\"%1$\""
       DeleteRegKey SHCTX "Software\Classes\\{{protocol}}"
     ${EndIf}
   {{/each}}
@@ -1044,23 +1153,23 @@ Section Uninstall
     ; Remove start menu shortcut
     !insertmacro MUI_STARTMENU_GETFOLDER Application $AppStartMenuFolder
     !insertmacro IsShortcutTarget "$SMPROGRAMS\$AppStartMenuFolder\${PRODUCTNAME}.lnk" "$INSTDIR\${MAINBINARYNAME}.exe"
-    Pop $0
-    ${If} $0 = 1
+    Pop $ShortcutTargetMatches
+    ${If} $ShortcutTargetMatches = 1
       !insertmacro UnpinShortcut "$SMPROGRAMS\$AppStartMenuFolder\${PRODUCTNAME}.lnk"
       Delete "$SMPROGRAMS\$AppStartMenuFolder\${PRODUCTNAME}.lnk"
       RMDir "$SMPROGRAMS\$AppStartMenuFolder"
     ${EndIf}
     !insertmacro IsShortcutTarget "$SMPROGRAMS\${PRODUCTNAME}.lnk" "$INSTDIR\${MAINBINARYNAME}.exe"
-    Pop $0
-    ${If} $0 = 1
+    Pop $ShortcutTargetMatches
+    ${If} $ShortcutTargetMatches = 1
       !insertmacro UnpinShortcut "$SMPROGRAMS\${PRODUCTNAME}.lnk"
       Delete "$SMPROGRAMS\${PRODUCTNAME}.lnk"
     ${EndIf}
 
     ; Remove desktop shortcuts
     !insertmacro IsShortcutTarget "$DESKTOP\${PRODUCTNAME}.lnk" "$INSTDIR\${MAINBINARYNAME}.exe"
-    Pop $0
-    ${If} $0 = 1
+    Pop $ShortcutTargetMatches
+    ${If} $ShortcutTargetMatches = 1
       !insertmacro UnpinShortcut "$DESKTOP\${PRODUCTNAME}.lnk"
       Delete "$DESKTOP\${PRODUCTNAME}.lnk"
     ${EndIf}
@@ -1119,13 +1228,27 @@ Section Uninstall
   Call un.KuroganeFinishProgress
 SectionEnd
 
+!if "${INSTALLMODE}" == "both"
+Function SetMultiUserInstallLocation
+  ; MultiUser defaults to the installer's Program Files folder. Use the app's
+  ; architecture when a native x64 installer contains a 32-bit application.
+  !if "${ARCH}" == "x86"
+    ${If} $MultiUser.InstallMode == "AllUsers"
+      StrCpy $INSTDIR "$PROGRAMFILES32\${PRODUCTNAME}"
+    ${EndIf}
+  !endif
+
+  Call RestorePreviousInstallLocation
+FunctionEnd
+!endif
+
 Function RestorePreviousInstallLocation
-  ReadRegStr $4 SHCTX "${MANUPRODUCTKEY}" ""
-  ${If} $4 != ""
+  ReadRegStr $PreviousInstallDir SHCTX "${MANUPRODUCTKEY}" ""
+  ${If} $PreviousInstallDir != ""
     ; Existing AppData, Program Files and custom installations all remain in
     ; place. Moving binaries is an explicit future migration, never an OTA side
     ; effect.
-    StrCpy $INSTDIR $4
+    StrCpy $INSTDIR $PreviousInstallDir
   ${ElseIf} $MultiUser.Privileges == "Admin"
     ; MultiUser already supplies a writable per-user fallback for standard
     ; accounts. Only an elevated fresh install defaults to Program Files.
@@ -1298,69 +1421,4 @@ Function SkipIfPassive
 FunctionEnd
 Function un.SkipIfPassive
   ${IfThen} $PassiveMode = 1  ${|} Abort ${|}
-FunctionEnd
-
-Function CreateOrUpdateStartMenuShortcut
-  ; We used to use product name as MAINBINARYNAME
-  ; migrate old shortcuts to target the new MAINBINARYNAME
-  StrCpy $R0 0
-
-  !insertmacro IsShortcutTarget "$SMPROGRAMS\$AppStartMenuFolder\${PRODUCTNAME}.lnk" "$INSTDIR\$OldMainBinaryName"
-  Pop $0
-  ${If} $0 = 1
-    !insertmacro SetShortcutTarget "$SMPROGRAMS\$AppStartMenuFolder\${PRODUCTNAME}.lnk" "$INSTDIR\${MAINBINARYNAME}.exe"
-    StrCpy $R0 1
-  ${EndIf}
-
-  !insertmacro IsShortcutTarget "$SMPROGRAMS\${PRODUCTNAME}.lnk" "$INSTDIR\$OldMainBinaryName"
-  Pop $0
-  ${If} $0 = 1
-    !insertmacro SetShortcutTarget "$SMPROGRAMS\${PRODUCTNAME}.lnk" "$INSTDIR\${MAINBINARYNAME}.exe"
-    StrCpy $R0 1
-  ${EndIf}
-
-  ${If} $R0 = 1
-    Return
-  ${EndIf}
-
-  ; Skip creating shortcut if in update mode or no shortcut mode
-  ; but always create if migrating from wix
-  ${If} $WixMode = 0
-    ${If} $UpdateMode = 1
-    ${OrIf} $NoShortcutMode = 1
-      Return
-    ${EndIf}
-  ${EndIf}
-
-  !if "${STARTMENUFOLDER}" != ""
-    CreateDirectory "$SMPROGRAMS\$AppStartMenuFolder"
-    CreateShortcut "$SMPROGRAMS\$AppStartMenuFolder\${PRODUCTNAME}.lnk" "$INSTDIR\${MAINBINARYNAME}.exe"
-    !insertmacro SetLnkAppUserModelId "$SMPROGRAMS\$AppStartMenuFolder\${PRODUCTNAME}.lnk"
-  !else
-    CreateShortcut "$SMPROGRAMS\${PRODUCTNAME}.lnk" "$INSTDIR\${MAINBINARYNAME}.exe"
-    !insertmacro SetLnkAppUserModelId "$SMPROGRAMS\${PRODUCTNAME}.lnk"
-  !endif
-FunctionEnd
-
-Function CreateOrUpdateDesktopShortcut
-  ; We used to use product name as MAINBINARYNAME
-  ; migrate old shortcuts to target the new MAINBINARYNAME
-  !insertmacro IsShortcutTarget "$DESKTOP\${PRODUCTNAME}.lnk" "$INSTDIR\$OldMainBinaryName"
-  Pop $0
-  ${If} $0 = 1
-    !insertmacro SetShortcutTarget "$DESKTOP\${PRODUCTNAME}.lnk" "$INSTDIR\${MAINBINARYNAME}.exe"
-    Return
-  ${EndIf}
-
-  ; Skip creating shortcut if in update mode or no shortcut mode
-  ; but always create if migrating from wix
-  ${If} $WixMode = 0
-    ${If} $UpdateMode = 1
-    ${OrIf} $NoShortcutMode = 1
-      Return
-    ${EndIf}
-  ${EndIf}
-
-  CreateShortcut "$DESKTOP\${PRODUCTNAME}.lnk" "$INSTDIR\${MAINBINARYNAME}.exe"
-  !insertmacro SetLnkAppUserModelId "$DESKTOP\${PRODUCTNAME}.lnk"
 FunctionEnd
