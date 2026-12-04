@@ -97,7 +97,8 @@ mod windows_impl {
             std::slice::from_raw_parts((*table).Table.as_ptr(), (*table).NumEntries as usize)
         };
         for row in rows {
-            if !row.ForwardingEnabled || !row.Connected {
+            // windows 0.101 maps Win32 BOOLEAN fields to u8.
+            if row.ForwardingEnabled == 0 || row.Connected == 0 {
                 continue;
             }
             let family = row.Family.0;
