@@ -455,10 +455,17 @@ FunctionEnd
 !macro NSIS_HOOK_PREINSTALL
   DetailPrint "Подготовка к установке: завершаем компоненты Ninety..."
   !insertmacro NinetyStopRuntime ""
-  ; The installer only adds and overwrites files. The zapret1 engine and its payload
-  ; set would stay next to the zapret2 one: dpi.rs mirrors every bundled .bin into
-  ; bin-data, so stale payloads would reappear in the UDP fake picker. The current
-  ; set is written right after this hook.
+!macroend
+
+; The installer only adds and overwrites files. The zapret1 engine and its payload
+; set would stay next to the zapret2 one: dpi.rs mirrors every bundled .bin into
+; bin-data, so stale payloads would reappear in the UDP fake picker.
+;
+; Not part of the PREINSTALL hook: the hook runs before NinetyValidateInstallTarget,
+; and an update that then aborts on a locked file (exit code 5) must leave the
+; installation untouched. installer.nsi inserts this after that check, right
+; before the current set is extracted.
+!macro NinetyRemoveStaleEnginePayload
   Delete "$INSTDIR\dpi\bin\winws.exe"
   Delete "$INSTDIR\dpi\bin-monkey\winws.exe"
   Delete "$INSTDIR\dpi\bin\*.bin"

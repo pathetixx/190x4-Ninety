@@ -941,6 +941,8 @@ Section Install
 
   !insertmacro CheckIfAppIsRunning "$INSTDIR\${MAINBINARYNAME}.exe" "${PRODUCTNAME}"
   Call NinetyValidateInstallTarget
+  ; Only past the locked-file check: an aborted update must not lose files.
+  !insertmacro NinetyRemoveStaleEnginePayload
 
   ; Copy main executable
   File "${MAINBINARYSRCPATH}"

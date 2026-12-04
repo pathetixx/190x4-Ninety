@@ -242,6 +242,15 @@ if (templatePath && existsSync(templatePath)) {
   if (template.includes("MUI_LANGDLL_DISPLAY")) {
     fail("installer.nsi не должен возвращаться к системному LangDLL диалогу");
   }
+  // An update that aborts on a locked file (exit code 5) must leave the installation
+  // untouched, so stale files go only after the locked-file check and before extraction.
+  // The release smoke catches the opposite only on a tag build.
+  const validateAt = template.indexOf("Call NinetyValidateInstallTarget");
+  const staleAt = template.indexOf("!insertmacro NinetyRemoveStaleEnginePayload");
+  const extractAt = template.indexOf('File "${MAINBINARYSRCPATH}"');
+  if (staleAt === -1 || !(validateAt < staleAt && staleAt < extractAt)) {
+    fail("installer.nsi: NinetyRemoveStaleEnginePayload должен стоять после NinetyValidateInstallTarget и до распаковки");
+  }
   if (template.includes('StrCpy $INSTDIR "$LOCALAPPDATA\\${PRODUCTNAME}"')) {
     fail("стандартный путь установки не должен возвращаться в AppData");
   }
@@ -304,6 +313,12 @@ if (hooksPath && existsSync(hooksPath)) {
     .split("\n")
     .filter((line) => !line.trim().startsWith(";"))
     .join("\n");
+  // The PREINSTALL hook runs before the locked-file check: removing files there
+  // broke an aborted update (v0.20.0 smoke: "partially changed the installation").
+  const preinstall = hooks.match(/!macro NSIS_HOOK_PREINSTALL\n([\s\S]*?)!macroend/)?.[1] ?? "";
+  if (/^\s*(Delete|RMDir|Rename)\b/im.test(preinstall)) {
+    fail("hooks.nsh: NSIS_HOOK_PREINSTALL не должен удалять файлы — он идёт до проверки заблокированных файлов");
+  }
   const proxySource = readFileSync(resolve(root, "src-tauri/src/proxy_win.rs"), "utf8");
   const urlSource = readFileSync(resolve(root, "src-tauri/src/url_handler.rs"), "utf8");
 
