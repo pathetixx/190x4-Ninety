@@ -24,6 +24,8 @@ Usage: python3 scripts/nsis_compile_check.py [--keep]
 from __future__ import annotations
 
 import argparse
+import hashlib
+import io
 import json
 import re
 import shutil
@@ -31,6 +33,7 @@ import subprocess
 import sys
 import tempfile
 import urllib.request
+import zipfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -43,9 +46,9 @@ def installed_tauri_cli_tag() -> str:
     """Tag of the CLI release the build actually uses.
 
     The template is a pinned copy of the stock one from that release, so its
-    include files have to come from the same tag. A hardcoded tag let a CLI
-    bump pass here while the release runner, which bundles with the new
-    utils.nsh, failed on the template.
+    include files and plugin have to come from the same tag. A hardcoded tag
+    let a CLI bump pass here while the release runner, which bundles with the
+    new include files, failed on the template.
     """
     lock = json.loads((ROOT / "package-lock.json").read_text(encoding="utf-8"))
     version = lock["packages"]["node_modules/@tauri-apps/cli"]["version"]
@@ -57,11 +60,21 @@ TAURI_NSIS_RAW = (
     "https://raw.githubusercontent.com/tauri-apps/tauri/"
     f"{TAURI_CLI_TAG}/crates/tauri-bundler/src/bundle/windows/nsis"
 )
-# The bundler downloads this plugin for SemverCompare/ReadJson and friends.
-NSIS_TAURI_UTILS = (
-    "https://github.com/tauri-apps/nsis-tauri-utils/releases/download/"
-    "nsis_tauri_utils-v0.5.3/nsis_tauri_utils.dll"
-)
+# The bundler copies everything under `includes/` next to the rendered
+# installer.nsi, keeping subdirectories. Only the files the template includes
+# are fetched: one it does not use may be renamed or dropped by a later CLI
+# without affecting the installer.
+TAURI_INCLUDES = [
+    "FileAssociation.nsh",
+    "console.nsh",
+    "context.nsh",
+    "dpi.nsh",
+    "process.nsh",
+    "shell.nsh",
+    "shortcuts.nsh",
+]
+# Plugin target the bundler uses unless `installerTarget` says otherwise.
+INSTALLER_TARGET = "x86-unicode"
 
 LANGUAGES = ["English", "Russian"]
 
@@ -115,6 +128,8 @@ EXPECTED_DEAD_CODE = {
 }
 
 CONTEXT = {
+    "installer_target": INSTALLER_TARGET,
+    "unicode": "true",
     "compression": "lzma",
     "signed_plugins_path": "",
     "manufacturer": "190x4",
@@ -163,6 +178,7 @@ CONTEXT = {
 
 BLOCK = re.compile(r"\{\{#(each|if) ([\w.]+)(?: as \|(\w+)\|)?\s*~?\}\}")
 CLOSE = re.compile(r"\{\{/(each|if)\}\}")
+ELSE = re.compile(r"\{\{else\}\}")
 
 
 def render(template: str, context: dict) -> str:
@@ -177,11 +193,24 @@ def render(template: str, context: dict) -> str:
         out.append(template[position : opening.start()])
         depth = 1
         cursor = opening.end()
+        else_at: re.Match | None = None
         while depth:
             nxt_open = BLOCK.search(template, cursor)
             nxt_close = CLOSE.search(template, cursor)
+            nxt_else = ELSE.search(template, cursor)
             if not nxt_close:
                 raise SystemExit(f"unbalanced {{{{#{opening.group(1)}}}}} in template")
+            # An `{{else}}` belongs to this block only outside nested blocks.
+            if (
+                depth == 1
+                and else_at is None
+                and nxt_else
+                and nxt_else.start() < nxt_close.start()
+                and (not nxt_open or nxt_else.start() < nxt_open.start())
+            ):
+                else_at = nxt_else
+                cursor = nxt_else.end()
+                continue
             if nxt_open and nxt_open.start() < nxt_close.start():
                 depth += 1
                 cursor = nxt_open.end()
@@ -189,11 +218,18 @@ def render(template: str, context: dict) -> str:
             depth -= 1
             cursor = nxt_close.end()
             body_end = nxt_close.start()
-        body = template[opening.end() : body_end]
+        if else_at:
+            body = template[opening.end() : else_at.start()]
+            inverse = template[else_at.end() : body_end]
+        else:
+            body = template[opening.end() : body_end]
+            inverse = ""
         kind, name, alias = opening.group(1), opening.group(2), opening.group(3)
         value = context.get(name)
         if kind == "if":
-            out.append(render(body, context) if value else "")
+            out.append(render(body if value else inverse, context))
+        elif not value:
+            out.append(render(inverse, context))
         else:
             for item in value or []:
                 scope = dict(context)
@@ -210,9 +246,41 @@ def render(template: str, context: dict) -> str:
     return rendered
 
 
-def fetch(url: str, target: Path) -> None:
+def download(url: str) -> bytes:
     with urllib.request.urlopen(url, timeout=60) as response:
-        target.write_bytes(response.read())
+        return response.read()
+
+
+def fetch(url: str, target: Path) -> None:
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_bytes(download(url))
+
+
+# `NsisPlugin { … url: "…", sha256: "…", … }` in the bundler's nsis/mod.rs.
+PLUGIN_SOURCE = re.compile(
+    r'url:\s*"(?P<url>https://[^"]+/nsis_tauri_utils\.zip)",\s*'
+    r'sha256:\s*"(?P<sha256>[0-9A-Fa-f]{64})"'
+)
+
+
+def fetch_nsis_tauri_utils(plugins: Path) -> None:
+    """Install the nsis_tauri_utils plugin the bundler of TAURI_CLI_TAG uses.
+
+    The bundler pins the plugin release and its checksum in its own source, so
+    both are read from the same tag as the include files: makensis rejects a
+    call to a function the plugin does not export, which only proves something
+    when it is the plugin the release build will use.
+    """
+    source = download(f"{TAURI_NSIS_RAW}/mod.rs").decode("utf-8")
+    match = PLUGIN_SOURCE.search(source)
+    if not match:
+        raise SystemExit(f"nsis_tauri_utils download not found in the {TAURI_CLI_TAG} bundler")
+    archive = download(match["url"])
+    if hashlib.sha256(archive).hexdigest().upper() != match["sha256"].upper():
+        raise SystemExit(f"nsis_tauri_utils checksum mismatch for {match['url']}")
+    member = f"Plugins/{INSTALLER_TARGET}/nsis_tauri_utils.dll"
+    with zipfile.ZipFile(io.BytesIO(archive)) as bundle:
+        (plugins / "nsis_tauri_utils.dll").write_bytes(bundle.read(member))
 
 
 def stage(work: Path) -> Path:
@@ -229,10 +297,9 @@ def stage(work: Path) -> Path:
 
     plugins = work / "plugins"
     plugins.mkdir()
-    fetch(NSIS_TAURI_UTILS, plugins / "nsis_tauri_utils.dll")
-    for name in ("utils.nsh", "FileAssociation.nsh"):
-        fetch(f"{TAURI_NSIS_RAW}/{name}", windows / name)
-    (windows / "languages").mkdir()
+    fetch_nsis_tauri_utils(plugins)
+    for name in TAURI_INCLUDES:
+        fetch(f"{TAURI_NSIS_RAW}/includes/{name}", windows / name)
     for name in LANGUAGES:
         fetch(f"{TAURI_NSIS_RAW}/languages/{name}.nsh", windows / "languages" / f"{name}.nsh")
 
@@ -244,7 +311,8 @@ def stage(work: Path) -> Path:
 
     context = dict(
         CONTEXT,
-        additional_plugins_path=str(plugins),
+        additional_plugins_paths=[str(plugins)],
+        tauri_dir=str(base),
         installer_icon=str(base / "icons/icon.ico"),
         uninstaller_icon=str(base / "icons/icon.ico"),
         license=str(windows / "LICENSE.rtf"),
