@@ -1,5 +1,5 @@
 // Ninety · DPI bypass — the section screen + the chip on the home screen.
-// The UI is connected to the winws engine through
+// The UI is connected to the winws2 engine through
 // the dpi_* Rust commands (see src-tauri/src/dpi.rs). State and persistence are real.
 //
 // Public API:
@@ -24,7 +24,7 @@ const invoke = localizedInvoke(window.__TAURI__?.core?.invoke)
   ?? (() => Promise.reject(new Error("Tauri invoke недоступен")));
 const tauriListen = window.__TAURI__?.event?.listen;
 
-// Discord split routing allows keeping winws in TUN: it desyncs
+// Discord split routing allows keeping winws2 in TUN: it desyncs
 // direct Discord on the real interface (low-ping voice).
 function splitDiscordAllowedInTun() {
   try {
@@ -95,6 +95,7 @@ export const MAX_CUSTOM_STRATEGIES = 3;
 // it won't start as stored (its base left the set, the text no longer passes).
 function strategyDesc(s) {
   if (!s?.custom) return stratDesc(s?.desc);
+  if (s.problem === "legacy") return esc(t("dpi.custom.legacy"));
   if (s.problem) return esc(t("dpi.custom.broken"));
   // The user's own description is shown in any interface language: they wrote it.
   if (s.desc) return esc(s.desc);
@@ -117,7 +118,7 @@ export function recommendedStrategy(strategies, stored) {
 const MASTER = {
   off:      { kicker: () => "OFF · STAND-BY",     icon: "dpi",
               title: () => t("dpi.master.offTitle"),      desc: () => t("dpi.master.offDesc") },
-  starting: { kicker: () => "STARTING · WINWS",   icon: "dpi",
+  starting: { kicker: () => "STARTING · WINWS2",  icon: "dpi",
               title: () => t("dpi.master.startingTitle"), desc: (s) => t("dpi.master.startingDesc", { strat: esc(s) }) },
   running:  { kicker: (s) => "RUNNING · " + s,    icon: "dpi",
               title: () => t("dpi.master.runningTitle"),  desc: () => t("dpi.master.runningDesc") },
@@ -140,12 +141,37 @@ const LS = {
   ipset: STORAGE_KEYS.dpiIpset,
   monkey: STORAGE_KEYS.dpiMonkey,
   recommended: STORAGE_KEYS.dpiRecommended,
+  youtubeWs: STORAGE_KEYS.dpiYoutubeWs,
 };
 const lsGet = (k, d) => { const v = localStorage.getItem(k); return v == null ? d : v; };
 // Bypass scope. The value goes into dpi_start and into t("dpi.scope.<id>"),
 // so a foreign string (an old backup, a manual edit) is reduced to a safe mode
-// rather than dragged into winws arguments and translation keys.
+// rather than dragged into winws2 arguments and translation keys.
 const SCOPES = ["auto", "any", "loaded", "off"];
+
+// YouTube video mode (zapret2's googlevideo profile). The mode ids come with the
+// strategy set (youtube-ws.json), so the card lists what the active set offers;
+// "disabled" drops the profile. An empty choice follows the set's default, and
+// the value goes into dpi_start as is — Rust resolves an unknown id to the
+// default, so a stale choice can't break a launch.
+const WS_DISABLED = "disabled";
+const WS_KEYS = { "ws-disorder": "disorder", "ws-disorder2": "disorder2", "ws-fake": "fake", [WS_DISABLED]: "off" };
+export const wsChoice = (raw) => (typeof raw === "string" && /^[a-z0-9-]{1,32}$/.test(raw) ? raw : "");
+// Translation key of a mode id; a mode a newer set adds shows its id until then.
+export const wsModeKey = (id) => WS_KEYS[id] || "";
+const wsTitle = (id) => (WS_KEYS[id] ? t("dpi.ws.mode." + WS_KEYS[id]) : esc(id));
+const wsHint = (id) => t("dpi.ws.hint." + (WS_KEYS[id] || "other"));
+// What the engine runs for a choice: "disabled", a mode of the set or its default.
+export function wsEffective(choice, set) {
+  if (choice === WS_DISABLED) return WS_DISABLED;
+  return set?.modes?.includes(choice) ? choice : set?.default || "";
+}
+// The default first, then the other modes of the set, then "off".
+export function wsOptions(set) {
+  const modes = Array.isArray(set?.modes) ? set.modes : [];
+  if (!modes.length) return [];
+  return [...new Set([set.default, ...modes, WS_DISABLED].filter(Boolean))];
+}
 
 // Default bypass scope. A clean install gets "Blocked only":
 // it doesn't touch sites that open anyway, and Discord and YouTube are in
@@ -174,15 +200,19 @@ const S = {
   monkey: lsGet(LS.monkey, "false") === "true",
   // Winner of the last auto-tuning. Empty — no measurements yet.
   recommended: lsGet(LS.recommended, ""),
+  youtubeWs: wsChoice(lsGet(LS.youtubeWs, "")),
+  // The YouTube video modes of the active set (dpi_youtube_modes).
+  ws: { default: "", modes: [] },
+  wsOpen: false,
   hasUpdate: false,
   lastError: "",
-  versions: { app: "—", engine: "winws", strategies: "—" },
+  versions: { app: "—", engine: "winws2", strategies: "—" },
   domains: null,
   hosts: { applied: false, entries: 0, busy: false },
   ipsetList: { count: null, busy: false },
   ipsetOpen: false,
   // Autolist of blocked domains ("Blocked only" mode):
-  // domains=null — not read yet, [] — winws hasn't found anything yet.
+  // domains=null — not read yet, [] — winws2 hasn't found anything yet.
   auto: { domains: null, busy: false, acting: "" },
   fakes: {
     options: [],
@@ -200,7 +230,7 @@ const S = {
 };
 let dpiOperationEpoch = 0;
 let dpiAutopickEpoch = 0;
-// id of the winws session returned by the last successful dpi_start. A
+// id of the winws2 session returned by the last successful dpi_start. A
 // dpi:exited event of another (old) session doesn't touch the state.
 let dpiRuntimeGeneration = null;
 
@@ -354,6 +384,30 @@ function renderBody() {
               </div>
               <button class="btn btn--sm" data-dpi-ipset-update ${S.ipsetList.busy ? "disabled" : ""}>${ic("download", 13)} ${S.ipsetList.busy ? "…" : t("dpi.scope.update")}</button>
             </div>`;
+  const wsNow = wsEffective(S.youtubeWs, S.ws);
+  const wsOpt = (id) => `
+        <button class="dpi-scope__opt" data-on="${wsNow === id}" data-dpi-ws="${escapeAttr(id)}"
+                role="radio" aria-checked="${wsNow === id}">
+          <span class="dpi-scope__mark"></span>
+          <span class="dpi-scope__txt">
+            <span class="dpi-scope__t">${wsTitle(id)}${id === S.ws.default ? `<em class="dpi-scope__rec">${t("dpi.scope.recommended")}</em>` : ""}</span>
+            <span class="dpi-scope__d">${wsHint(id)}</span>
+          </span>
+        </button>`;
+  const wsList = wsOptions(S.ws);
+  const wsCard = !wsList.length ? "" : `
+        <article class="dpi-card dpi-ipset dpi-scope" data-open="${S.wsOpen}">
+          <div class="dpi-ipset__head" data-dpi-ws-toggle>
+            <div class="dpi-row__lbl"><div class="dpi-row__t">${t("dpi.ws.label")}</div><div class="dpi-row__d">${t("dpi.ws.desc")}</div></div>
+            <span class="dpi-scope__now">${wsTitle(wsNow)}</span>
+            <span class="dpi-ipset__chev">${ic("chevron", 16)}</span>
+          </div>
+          <div class="dpi-ipset__body"><div class="dpi-ipset__inner"><div class="dpi-ipset__pad">
+            <div class="dpi-scope__opts" role="radiogroup" aria-label="${escapeAttr(t("dpi.ws.label"))}">
+              ${wsList.map(wsOpt).join("")}
+            </div>
+          </div></div></div>
+        </article>`;
   const domainsTxt = S.domains == null ? "…" : S.domains.toLocaleString("ru-RU");
   const fakeOptions = (kind) => {
     const current = S.fakes[kind];
@@ -425,6 +479,7 @@ function renderBody() {
             ${autoPanel}${ipsetPanel}
           </div></div></div>
         </article>
+        ${wsCard}
 
         <article class="dpi-card">
           <div class="dpi-row">
@@ -486,7 +541,7 @@ function renderBody() {
           <div class="dpi-row__d" style="max-width:none">${S.vpnMode === "tun"
             ? t("dpi.vpn.descTun")
             // System proxy sends browser traffic through sing-box, and sites routed to the VPN
-            // never reach winws on the real interface: "independent of the VPN" misled here.
+            // never reach winws2 on the real interface: "independent of the VPN" misled here.
             : S.vpnMode === "systemProxy"
               ? t("dpi.vpn.descSystemProxy")
               : t("dpi.vpn.descOther")}</div>
@@ -571,13 +626,13 @@ async function startEngine() {
   S.base = "starting";
   renderAll();
   S.lastError = "";
-  // Before every winws launch — a fresh set of the running config's nodes, with
+  // Before every winws2 launch — a fresh set of the running config's nodes, with
   // domains resolved: the IP exclusion is the only thing that really protects
   // encrypted traffic to the server. A failure here doesn't block the launch.
   await syncVpnNodeExclusion({ resolve: true });
   if (epoch !== dpiOperationEpoch) return false;
   try {
-    const session = await invoke("dpi_start", { strategyId: stratByName(S.strategy).id, gameFilter: S.gameFilter, ipset: S.ipset, monkey: S.monkey, logsDisabled: !!loadOptions()?.log?.disabled });
+    const session = await invoke("dpi_start", { strategyId: stratByName(S.strategy).id, gameFilter: S.gameFilter, ipset: S.ipset, youtubeWs: S.youtubeWs || null, monkey: S.monkey, logsDisabled: !!loadOptions()?.log?.disabled });
     if (epoch !== dpiOperationEpoch) return false;
     dpiRuntimeGeneration = Number.isSafeInteger(session) ? session : null;
     S.base = "running";
@@ -595,7 +650,7 @@ async function startEngine() {
   }
 }
 
-// winws died on its own mid-session (the dpi:exited event from the Rust watchdog).
+// winws2 died on its own mid-session (the dpi:exited event from the Rust watchdog).
 // Planned stop/restart don't produce the event; an old session and an engine that's already off or
 // restarting ignore it. We don't touch the "DPI enabled" wish:
 // it's a failure, not the user's decision — the error banner leads to the logs.
@@ -641,12 +696,12 @@ async function stopEngine() {
   return stopDpiRuntime({ disableDesired: true });
 }
 
-// Engine pause on entering TUN: we actually kill winws, BUT keep LS.enabled
+// Engine pause on entering TUN: we actually kill winws2, BUT keep LS.enabled
 // "true" — it's the "logical wish" by which we'll recover on exit.
 // Pausing and resuming the engine go through one queue. Without it, a quick cycle of
 // "turn split off → turn it back on" got out of sync: resume checks S.base, while
 // stopDpiRuntime sets "off" only AFTER the await, so the second call saw
-// a still live process and returned success, and the first then killed winws — split
+// a still live process and returned success, and the first then killed winws2 — split
 // stayed enabled in settings with the engine off.
 let dpiModeQueue = Promise.resolve(true);
 function queueDpiModeChange(run) {
@@ -672,7 +727,7 @@ async function resumeEngineAfterTun() {
   const run = (async () => {
     const ok = await ensureElevated();
     // While we waited for UAC, strict/split or the user's intent may have
-    // changed. A repeated check keeps a late resume from launching winws
+    // changed. A repeated check keeps a late resume from launching winws2
     // in regular TUN and at the same time prevents a double dpi_start.
     if (!ok) return false;
     if (lsGet(LS.enabled, "false") !== "true") return true;
@@ -701,13 +756,13 @@ export async function toggleDpi() {
   }
   // After an unconfirmed stop the backend keeps the live child, and the UI is
   // in error. A repeated click must stop it once more, not launch a second
-  // winws on top of the first. A start error, on the other hand, doesn't set desired=true.
+  // winws2 on top of the first. A start error, on the other hand, doesn't set desired=true.
   if (S.base === "error" && lsGet(LS.enabled, "false") === "true") {
     await stopEngine();
     return;
   }
   if (S.base === "running" || S.base === "starting") { await stopEngine(); return; }
-  // enabling requires admin rights (winws loads a driver). The same infra as TUN.
+  // enabling requires admin rights (winws2 loads a driver). The same infra as TUN.
   const ok = await ensureElevated();
   if (!ok) return; // a restart with UAC or a refusal is in progress — the current process doesn't continue
   await startEngine();
@@ -774,6 +829,16 @@ async function loadStrategies() {
       try { localStorage.setItem(LS.strategy, S.strategy); } catch {}
     }
   } catch {}
+  // The YouTube modes travel with the strategy set and change with it.
+  await loadYoutubeModes();
+}
+
+async function loadYoutubeModes() {
+  try {
+    const r = await invoke("dpi_youtube_modes");
+    const modes = Array.isArray(r?.modes) ? r.modes.filter((m) => wsChoice(m) && m !== WS_DISABLED) : [];
+    S.ws = { default: wsChoice(r?.default), modes };
+  } catch { S.ws = { default: "", modes: [] }; }
 }
 
 async function loadVersions() {
@@ -879,7 +944,7 @@ async function loadIpsetCount() {
 
 
 /* ── Autolist of blocked domains ("Blocked only" mode) ── */
-// winws maintains the file itself, so we reread the list on every visit to the section
+// winws2 maintains the file itself, so we reread the list on every visit to the section
 // and after every edit: between renders it may have grown without our involvement.
 async function loadAutoDomains() {
   try { S.auto.domains = await invoke("dpi_auto_domains"); }
@@ -887,7 +952,7 @@ async function loadAutoDomains() {
 }
 
 // "Forget" = remove from the autolist. The bypass no longer applies to the domain, but
-// if it really is blocked, winws will find it again — for a final
+// if it really is blocked, winws2 will find it again — for a final
 // refusal there's "to exclusions".
 async function forgetAutoDomain(domain) {
   S.auto.acting = domain; renderBody();
@@ -901,7 +966,7 @@ async function forgetAutoDomain(domain) {
 }
 
 // "To exclusions" = append the domain to the user exclusion list and remove it
-// from the autolist: winws won't put it there again (hostlist-exclude suppresses both
+// from the autolist: winws2 won't put it there again (hostlist-exclude suppresses both
 // detection and bypass). An engine restart isn't needed — hostlists are reread on their own.
 async function excludeAutoDomain(domain) {
   S.auto.acting = domain; renderBody();
@@ -981,7 +1046,7 @@ async function updateIpset() {
     const n = await invoke("dpi_update_ipset", { port: await listFetchPort() });
     S.ipsetList.count = n;
     toast(t("dpi.scope.toastDone", { n: n.toLocaleString("ru-RU") }), "info", 2400);
-    if (S.ipset === "loaded") await restartIfRunning(); // apply the fresh set to winws
+    if (S.ipset === "loaded") await restartIfRunning(); // apply the fresh set to winws2
   } catch (e) {
     toast(t("dpi.scope.toastErr", { err: e?.message || e }), "error", 4500);
   }
@@ -1005,7 +1070,7 @@ async function runUpdate(id) {
     await loadVersions();
     await loadDomains();
     await loadIpsetCount(); // the ipset base arrives in the same bundle — the counter may have changed
-    await restartIfRunning(); // apply the fresh set to the running winws
+    await restartIfRunning(); // apply the fresh set to the running winws2
     const reset = Array.isArray(r?.fake_selection_reset)
       ? r.fake_selection_reset.filter((kind) => kind === "discord" || kind === "game")
       : [];
@@ -1023,7 +1088,7 @@ async function runUpdate(id) {
 }
 
 /* ── Auto-tuning ── */
-// The run physically kills the current winws and brings one up per strategy.
+// The run physically kills the current winws2 and brings one up per strategy.
 // While it runs, the engine is off — we restore the state ourselves, otherwise the chip lies, and
 // "Apply" won't restart the engine, thinking it's alive.
 let autopickResume = false;
@@ -1035,7 +1100,7 @@ async function restoreEngineAfterAutopick() {
   // The decision goes through the same queue as VPN mode switches. While tuning was running, the VPN may have
   // gone into TUN: setDpiVpnMode then saw the engine off, and there was nothing to
   // pause. So the same rules apply here as on a regular
-  // TUN entry: without split Discord we don't bring winws up, the TUN pause stays.
+  // TUN entry: without split Discord we don't bring winws2 up, the TUN pause stays.
   await queueDpiModeChange(async () => {
     if (lsGet(LS.enabled, "false") !== "true") return true;
     if (S.base === "running" || S.base === "starting") return true;
@@ -1056,13 +1121,13 @@ async function pickStart() {
   renderAll();
   const ok = await ensureElevated();
   if (!ok || epoch !== dpiAutopickEpoch) { S.autopick = { phase: "idle", i: 0, total: 0, name: "", best: null, meta: "" }; autopickResume = false; return; }
-  // Tuning brings winws up once per strategy — nodes are excluded the same way
+  // Tuning brings winws2 up once per strategy — nodes are excluded the same way
   // as before a regular launch.
   await syncVpnNodeExclusion({ resolve: true });
   if (epoch !== dpiAutopickEpoch) return;
   try {
     // The current strategy keeps its place when a rival is faster only within noise.
-    const r = await invoke("dpi_autotest", { monkey: S.monkey, logsDisabled: !!loadOptions()?.log?.disabled, current: S.strategy });
+    const r = await invoke("dpi_autotest", { monkey: S.monkey, logsDisabled: !!loadOptions()?.log?.disabled, current: S.strategy, youtubeWs: S.youtubeWs || null });
     if (epoch !== dpiAutopickEpoch) return;
     // An engine that didn't come up because of a race for the driver isn't "the strategy doesn't
     // work". We count it separately and report it separately, otherwise the number lies.
@@ -1105,7 +1170,7 @@ async function pickStart() {
 
 async function pickCancel() {
   dpiAutopickEpoch++;
-  // Stop not confirmed — winws may still be alive, bringing up a second one is not allowed.
+  // Stop not confirmed — winws2 may still be alive, bringing up a second one is not allowed.
   if (!(await stopDpiRuntime({ markOff: false }))) { autopickResume = false; return; }
   S.autopick = { phase: "idle", i: 0, total: 0, name: "", best: null, meta: "" };
   await restoreEngineAfterAutopick();
@@ -1149,7 +1214,7 @@ function openDrawer() {
     <div class="drawer-bg" data-dpi-drawer-bg></div>
     <aside class="drawer" role="dialog" aria-label="${escapeAttr(t("dpi.drawer.aria"))}">
       <div class="drawer__head">
-        <div><div class="drawer__kicker">PICK A STRATEGY · WINWS</div><div class="drawer__title">${t("dpi.drawer.title")}</div></div>
+        <div><div class="drawer__kicker">PICK A STRATEGY · WINWS2</div><div class="drawer__title">${t("dpi.drawer.title")}</div></div>
         <button class="drawer__close" data-dpi-drawer-close aria-label="${escapeAttr(t("dpi.drawer.close"))}">${ic("close", 16)}</button>
       </div>
       <div class="drawer__search">${ic("search", 14)}<input type="text" id="dpi-strat-search" placeholder="${escapeAttr(t("dpi.drawer.search"))}" autocomplete="off"></div>
@@ -1200,7 +1265,7 @@ function renderStratList(query) {
 }
 
 /* ═══════════ CUSTOM STRATEGY EDITOR (dynamic) ═══════════ */
-// A custom strategy is a full winws profile list in the built-in format. The
+// A custom strategy is a full winws2 profile list in the built-in format. The
 // editor shows it by section: start from a built-in strategy and change only
 // the sections that need it, so a tweak for one game never means retyping the
 // profiles that keep sites, video and voice working. Rust owns parsing and the
@@ -1217,15 +1282,27 @@ export function splitTokens(text) {
   return (String(text || "").match(/(?:"[^"]*"|'[^']*'|[^\s"'])+/g) || [])
     .map((token) => token.replace(/["']/g, ""));
 }
-const isWf = (arg) => arg.startsWith("--wf-tcp=") || arg.startsWith("--wf-udp=");
+const isWf = (arg) => arg.startsWith("--wf-tcp-out=") || arg.startsWith("--wf-udp-out=");
+const isOptionToken = (token) => token.startsWith("--") || token === "%YoutubeWSOptions%" || token === "%YoutubeWSProfile%";
 
-// Flat winws args → section texts (one argument per line). Interception is
+// One argument per line. A value with spaces (--name=Domain Quic) is quoted the
+// way a .bat line writes it, so the text tokenizes back into the same argument
+// here and in Rust instead of splitting into a stray word.
+export function argLine(arg) {
+  const text = String(arg);
+  if (!/\s/.test(text)) return text;
+  const quote = text.includes('"') ? "'" : '"';
+  const eq = text.indexOf("=");
+  return eq > 0 ? `${text.slice(0, eq + 1)}${quote}${text.slice(eq + 1)}${quote}` : `${quote}${text}${quote}`;
+}
+
+// Flat winws2 args → section texts (one argument per line). Interception is
 // assembled from the filters, so built-in --wf-* lines are not carried over.
 export function argsToSections(args, { dropWf = true } = {}) {
   const sections = [[]];
   for (const arg of args || []) {
     if (arg === "--new") sections.push([]);
-    else if (!dropWf || !isWf(arg)) sections[sections.length - 1].push(arg);
+    else if (!dropWf || !isWf(arg)) sections[sections.length - 1].push(argLine(arg));
   }
   return sections.map((section) => section.join("\n"));
 }
@@ -1235,17 +1312,25 @@ const builtinSections = (id) => {
   return base ? argsToSections(base.args) : [];
 };
 
-// Short label of a section from its filters: "TCP 80,443 · list-general".
+// Short label of a section: its profile name and filters, "Domain TLS · TCP 80,443
+// · list-general". A template and the YouTube video profile say so first.
 export function sectionLabel(text) {
   const args = splitTokens(text);
   const values = (flag) => args.filter((a) => a.startsWith(flag + "=")).map((a) => a.slice(flag.length + 1));
   const ports = (list) => list.join(",").replace(/%GameFilter(?:TCP|UDP)?%/g, t("dpi.custom.slotGame"));
   const parts = [];
+  if (args.includes("%YoutubeWSProfile%")) parts.push(t("dpi.custom.slotYoutube"));
+  const template = values("--template")[0];
+  if (template) parts.push(t("dpi.custom.slotTemplate", { name: template }));
+  const name = values("--name")[0];
+  if (name) parts.push(name);
   const tcp = values("--filter-tcp");
   const udp = values("--filter-udp");
   if (tcp.length) parts.push("TCP " + ports(tcp));
   if (udp.length) parts.push("UDP " + ports(udp));
-  if (!parts.length) parts.push(t("dpi.custom.slotAll"));
+  // The bare %YoutubeWSProfile% section is the whole video profile, not "all traffic".
+  const youtubeOnly = args.length === 1 && args[0] === "%YoutubeWSProfile%";
+  if (!tcp.length && !udp.length && !template && !youtubeOnly) parts.push(t("dpi.custom.slotAll"));
   const l7 = values("--filter-l7");
   if (l7.length) parts.push(l7.join(","));
   const lists = values("--hostlist").map((v) => v.replace(/^%LISTS%/, "").replace(/\.txt$/, ""));
@@ -1338,7 +1423,7 @@ function openCustomEditor(id = null) {
     <div class="drawer-bg" data-dpi-custom-bg></div>
     <aside class="drawer drawer--editor drawer--custom" role="dialog" aria-label="${escapeAttr(title)}">
       <div class="drawer__head">
-        <div><div class="drawer__kicker">CUSTOM STRATEGY · WINWS</div><div class="drawer__title">${esc(title)}</div></div>
+        <div><div class="drawer__kicker">CUSTOM STRATEGY · WINWS2</div><div class="drawer__title">${esc(title)}</div></div>
         <button class="drawer__close" data-dpi-custom-close aria-label="${escapeAttr(t("dpi.editor.close"))}">${ic("close", 16)}</button>
       </div>
       <div class="dpi-editor dpi-custom">
@@ -1428,7 +1513,7 @@ function renderCustomSections() {
   customEl.querySelector("#dpi-custom-hint").textContent = t(CE.mode === "text" ? "dpi.custom.textHint" : "dpi.custom.slotsHint");
   if (CE.mode === "text") {
     box.innerHTML = `<textarea class="dpi-editor__area dpi-custom__area dpi-custom__area--full" id="dpi-custom-text" spellcheck="false" autocomplete="off"
-      placeholder="--filter-tcp=443 --dpi-desync=fake …">${esc(CE.text)}</textarea>`;
+      placeholder="--filter-tcp=443 --lua-desync=multisplit:pos=1 …">${esc(CE.text)}</textarea>`;
     applyCustomIssues();
     return;
   }
@@ -1559,7 +1644,7 @@ async function loadCustomText(text, { fromFile = false } = {}) {
   if (!CE) return false;
   let texts;
   if (report?.ok && report.sections?.length) {
-    texts = report.sections.map((args) => args.join("\n"));
+    texts = report.sections.map((args) => args.map(argLine).join("\n"));
     if (report.wf_extra?.length) texts[0] = [...report.wf_extra, texts[0]].join("\n");
   } else if (fromFile || !text.trim()) {
     // Nothing usable: keep the user in the full text with the errors shown.
@@ -1569,7 +1654,7 @@ async function loadCustomText(text, { fromFile = false } = {}) {
     applyCustomReport(report);
     return false;
   } else {
-    texts = argsToSections(splitTokens(text).filter((tok, i, all) => all.slice(0, i + 1).some((x) => x.startsWith("--"))), { dropWf: false });
+    texts = argsToSections(splitTokens(text).filter((tok, i, all) => all.slice(0, i + 1).some(isOptionToken)), { dropWf: false });
   }
   const meta = report?.meta || {};
   if (meta.name && (!CE.name.trim() || fromFile)) CE.name = String(meta.name).slice(0, 40);
@@ -1597,7 +1682,7 @@ async function importCustomFile() {
   if (await loadCustomText(text, { fromFile: true })) toast(t("dpi.custom.imported", { name: CE.name || "—" }), "info", 2400);
 }
 
-// The strategy in the built-in format: the same shape winws strategies ship in,
+// The strategy in the built-in format: the same shape winws2 strategies ship in,
 // with the full interception, ready to share or import back.
 function customJson() {
   const name = CE.name.trim() || "custom";
@@ -1723,7 +1808,7 @@ async function verifyCustom() {
   renderCustomVerify();
   let result;
   try {
-    result = await invoke("dpi_custom_verify", { text, gameFilter: S.gameFilter, ipset: S.ipset });
+    result = await invoke("dpi_custom_verify", { text, gameFilter: S.gameFilter, ipset: S.ipset, youtubeWs: S.youtubeWs || null });
   } catch (e) {
     result = { status: "failed", output: String(e?.message || e), warnings: [] };
   }
@@ -1749,7 +1834,7 @@ function updateCustomSave() {
 async function saveCustomEditor() {
   if (!CE || CE.saving || !CE.report?.ok || !CE.name.trim()) return;
   const text = composeCustomText();
-  // winws checks the parameters itself before anything is saved; without
+  // winws2 checks the parameters itself before anything is saved; without
   // administrator rights the check is skipped and happens at launch.
   const verified = CE.verify?.forText === text ? CE.verify : await verifyCustom();
   if (!CE) return;
@@ -1860,7 +1945,7 @@ function editorMeta(kind) {
   const map = {
     user:    { kicker: "MY DOMAINS · HOSTLIST", title: t("dpi.editor.userTitle"),
                hint: t("dpi.editor.userHint"), file: "list-general-user.txt" },
-    exclude: { kicker: "EXCLUDE · BYPASS WINWS", title: t("dpi.editor.excludeTitle"),
+    exclude: { kicker: "EXCLUDE · BYPASS WINWS2", title: t("dpi.editor.excludeTitle"),
                hint: t("dpi.editor.excludeHint"), file: "list-exclude-user.txt" },
   };
   return map[kind] || map.user;
@@ -1971,6 +2056,15 @@ function onClick(e) {
   if (autoExclude) { excludeAutoDomain(autoExclude.dataset.dpiAutoExclude); return; }
   if (target.closest("[data-dpi-auto-clear]")) { clearAutoDomains(); return; }
   if (target.closest("[data-dpi-ipset-toggle]")) { S.ipsetOpen = !S.ipsetOpen; renderBody(); return; }
+  const ws = target.closest("[data-dpi-ws]");
+  if (ws) {
+    S.youtubeWs = wsChoice(ws.dataset.dpiWs);
+    localStorage.setItem(LS.youtubeWs, S.youtubeWs);
+    renderBody();
+    restartIfRunning();
+    return;
+  }
+  if (target.closest("[data-dpi-ws-toggle]")) { S.wsOpen = !S.wsOpen; renderBody(); return; }
   if (target.closest("[data-dpi-monkey]")) {
     S.monkey = !S.monkey;
     localStorage.setItem(LS.monkey, S.monkey ? "true" : "false");
@@ -2003,8 +2097,8 @@ function onChange(e) {
 export function prepareDpiVpnMode(mode) {
   return queueDpiModeChange(async () => {
     if (mode !== "tun" || splitDiscordAllowedInTun()) return true;
-    // Auto-tuning sets "off" even before stopping winws and waits for UAC and DNS:
-    // in this window entering TUN stopped nothing, and the test winws ran
+    // Auto-tuning sets "off" even before stopping winws2 and waits for UAC and DNS:
+    // in this window entering TUN stopped nothing, and the test winws2 ran
     // on top of TUN, while the probes measured the tunnel. We cancel tuning together with the engine;
     // an enabled bypass will be restored by resumeEngineAfterTun on leaving TUN.
     if (S.autopick.phase === "running") {
@@ -2030,11 +2124,11 @@ async function applyDpiVpnMode(mode, { reevaluate = false } = {}) {
   S.vpnMode = mode;
   renderAll();
   // Actual engine pause/resume by VPN mode (the risk from the spike: in TUN all
-  // traffic is in the tunnel, otherwise winws chews on encrypted VLESS).
+  // traffic is in the tunnel, otherwise winws2 chews on encrypted VLESS).
   if (mode === "tun") {
-    // split Discord: keep winws running (it desyncs direct Discord in TUN).
+    // split Discord: keep winws2 running (it desyncs direct Discord in TUN).
     // A repeated call with the same TUN is needed when strict is turned off: the saved
-    // split becomes active again and must actually bring winws back.
+    // split becomes active again and must actually bring winws2 back.
     if (reevaluate && splitDiscordActive()) {
       return resumeEngineAfterTun();
     } else if (["running", "starting", "error"].includes(S.base)) {
@@ -2046,12 +2140,12 @@ async function applyDpiVpnMode(mode, { reevaluate = false } = {}) {
   return true;
 }
 
-// ── Excluding VPN nodes from winws ──
-// The main risk from the spike: winws mangles encrypted traffic to our own
+// ── Excluding VPN nodes from winws2 ──
+// The main risk from the spike: winws2 mangles encrypted traffic to our own
 // server. ALL nodes of the running config are excluded (not just the first one): in
 // an auto-select group the core may switch to any of them. The set is provided by a provider from
 // main.js; Rust writes it as one batch and resolves domains itself, but only
-// when winws is running or about to start (resolve: true) — otherwise DNS would be
+// when winws2 is running or about to start (resolve: true) — otherwise DNS would be
 // awaited in vain on every connection.
 let vpnNodesProvider = null;
 // Host from the old excludeVpnNode(host): taken into account together with the provider.
@@ -2110,11 +2204,11 @@ function syncVpnNodeExclusion({ resolve = false, clear = false } = {}) {
   return activeEndpointQueue.catch(() => false);
 }
 
-// After connecting or switching the source. While winws isn't running (off or
+// After connecting or switching the source. While winws2 isn't running (off or
 // paused for TUN), domains aren't resolved: only literals go out, and resolving
 // happens before the engine launches.
 export function refreshVpnNodeExclusion() {
-  // During auto-tuning the state is "off", but the test winws are running:
+  // During auto-tuning the state is "off", but the test winws2 are running:
   // without resolving, the batch would erase already found node IPs.
   return syncVpnNodeExclusion({
     resolve: S.base === "running" || S.base === "starting" || S.autopick.phase === "running",
@@ -2170,14 +2264,14 @@ export async function mountDpiView({ onToast, switchView, ensureElevated: ee } =
         renderBody();
       }
     }).catch(() => {});
-    // winws crashed on its own mid-session — the Rust watchdog reports it immediately.
+    // winws2 crashed on its own mid-session — the Rust watchdog reports it immediately.
     tauriListen("dpi:exited", (ev) => onDpiExited(ev?.payload)).catch(() => {});
   }
 
   renderAll();
   await loadStrategies();
   // Actual engine state after the app restarts (UI on top of a live
-  // winws). We sync both ways: alive → running + fix LS.enabled;
+  // winws2). We sync both ways: alive → running + fix LS.enabled;
   // dead but locally considered running → reset to off (so the chip doesn't lie).
   try {
     if (await invoke("dpi_running")) {

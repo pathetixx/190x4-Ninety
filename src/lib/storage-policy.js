@@ -53,6 +53,7 @@ export const STORAGE_KEYS = {
   dpiStrategy: "ninety.dpi.strategy",
   dpiGameFilter: "ninety.dpi.gameFilter",
   dpiIpset: "ninety.dpi.ipset",
+  dpiYoutubeWs: "ninety.dpi.youtubeWs",
   dpiMonkey: "ninety.dpi.monkey",
   dpiRecommended: "ninety.dpi.recommended",
   // The diagnostics tab and the skipped update version are also the user's

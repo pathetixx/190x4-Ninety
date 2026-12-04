@@ -14,7 +14,7 @@
 //   node scripts/check-pins.mjs            # report, changes nothing
 //   node scripts/check-pins.mjs --write    # update the pins in .github/pins.json
 //
-// winws/WinDivert aren't included here: they're handled by engine-watch.yml, which compares
+// winws2/WinDivert and the engine Lua scripts aren't included here: they're handled by engine-watch.yml, which compares
 // the binaries' bytes themselves, not the version.
 
 import { createHash } from "node:crypto";

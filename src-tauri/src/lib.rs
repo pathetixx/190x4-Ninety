@@ -1527,6 +1527,7 @@ pub fn run() {
             dpi::dpi_running,
             dpi::dpi_set_active_vpn_endpoint,
             dpi::dpi_versions,
+            dpi::dpi_youtube_modes,
             dpi::dpi_check_update,
             dpi::dpi_sync_channel,
             dpi::dpi_autotest,

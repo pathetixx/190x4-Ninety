@@ -41,7 +41,7 @@ function versionCells({ pins, engine, strategies }) {
     ["## NaiveProxy ", `\`${pins.naive.version}\``],
     ["## TrustTunnel Client ", `\`${pins.trusttunnel_client.version}\``],
     ["## Wintun ", `\`${pins.wintun.version}\``],
-    ["## zapret / winws ", `engine \`${engine}\`, strategy set \`${strategies}\``],
+    ["## zapret2 / winws2 ", `engine \`${engine}\`, strategy set \`${strategies}\``],
   ];
 }
 

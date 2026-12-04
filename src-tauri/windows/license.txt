@@ -13,7 +13,7 @@ WHAT YOU ARE INSTALLING:
   •  naive.exe and trusttunnel_client.exe — local protocol bridges for
      NaiveProxy and TrustTunnel.
   •  wintun.dll — the virtual network adapter component for VPN · TUN mode.
-  •  winws.exe, WinDivert64.sys and Monkey64.sys — DPI-bypass components.
+  •  winws2.exe, WinDivert64.sys and Monkey64.sys — DPI-bypass components.
 
 Ninety does not install its own permanently running Windows service.
 Elevated access is requested only for operations that require it: VPN · TUN,
@@ -41,7 +41,7 @@ THIRD-PARTY COMPONENTS:
   •  xray.exe — MPL-2.0. Source: https://github.com/XTLS/Xray-core
   •  naive.exe — BSD-3-Clause. trusttunnel_client.exe — Apache-2.0.
   •  wintun.dll — Wintun Prebuilt Binaries License (WireGuard LLC).
-  •  winws.exe and the DPI data — MIT (zapret). WinDivert.dll, WinDivert64.sys
+  •  winws2.exe and the DPI data — MIT (zapret2). WinDivert.dll, WinDivert64.sys
      and Monkey64.sys — LGPL-3.0 or GPL-2.0, your choice. cygwin1.dll — LGPL-3.0.
 
   Full license texts and per-component details, including which files were
@@ -91,7 +91,7 @@ https://github.com/pathetixx/190x4-Ninety
   •  naive.exe и trusttunnel_client.exe — локальные клиенты-мосты для
      NaiveProxy и TrustTunnel.
   •  wintun.dll — компонент виртуального сетевого адаптера для VPN · TUN.
-  •  winws.exe, WinDivert64.sys и Monkey64.sys — компоненты обхода DPI.
+  •  winws2.exe, WinDivert64.sys и Monkey64.sys — компоненты обхода DPI.
 
 Ninety не устанавливает постоянно работающую собственную Windows-службу.
 Системные права запрашиваются только для операций, которым они необходимы:
@@ -121,7 +121,7 @@ Ninety не устанавливает постоянно работающую �
   •  xray.exe — MPL-2.0. Исходники: https://github.com/XTLS/Xray-core
   •  naive.exe — BSD-3-Clause. trusttunnel_client.exe — Apache-2.0.
   •  wintun.dll — Wintun Prebuilt Binaries License (WireGuard LLC).
-  •  winws.exe и данные DPI — MIT (zapret). WinDivert.dll, WinDivert64.sys и
+  •  winws2.exe и данные DPI — MIT (zapret2). WinDivert.dll, WinDivert64.sys и
      Monkey64.sys — LGPL-3.0 или GPL-2.0 на ваш выбор. cygwin1.dll — LGPL-3.0.
 
   Полные тексты лицензий и разбор по компонентам, включая то, какие файлы были

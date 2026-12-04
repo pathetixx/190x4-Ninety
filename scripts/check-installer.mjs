@@ -308,7 +308,7 @@ if (hooksPath && existsSync(hooksPath)) {
   const urlSource = readFileSync(resolve(root, "src-tauri/src/url_handler.rs"), "utf8");
 
   // Terminating by name killed same-named processes of other programs (xray.exe and
-  // sing-box.exe of v2rayN, winws.exe of zapret). Only our names AND an image path
+  // sing-box.exe of v2rayN, winws/winws2.exe of zapret). Only our names AND an image path
   // inside $INSTDIR.
   if (/taskkill/i.test(hooks) || /\/IM\s/.test(hooks)) {
     fail("hooks.nsh не должен завершать процессы по имени (taskkill /IM)");
@@ -319,6 +319,7 @@ if (hooksPath && existsSync(hooksPath)) {
   const ownedImages = [
     "${MAINBINARYNAME}.exe",
     ...(bundle.externalBin ?? []).map((bin) => `${bin.split("/").pop()}.exe`),
+    "winws2.exe",
     "winws.exe",
   ];
   for (const image of ownedImages) {

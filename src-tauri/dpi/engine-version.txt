@@ -1,1 +1,1 @@
-zapret v72.12
+zapret2 v1.0.8

@@ -1,7 +1,8 @@
 pusher.com
 twitch.tv
-api.steampowered.com
+steampowered.com
 steamcommunity.com
+steamusercontent.com
 nvidia.com
 msi.com
 marketplace.visualstudio.com
@@ -55,6 +56,8 @@ habr.com
 3dnews.ru
 microsoft.com
 microsoftonline.com
+msftconnecttest.com
+msftncsi.com
 live.com
 sharepoint.com
 minecraft.net
@@ -64,6 +67,7 @@ akamaitechnologies.com
 boosty.to
 tanki.su
 lesta.ru
+lesta.pw
 korabli.su
 tanksblitz.ru
 reg.ru

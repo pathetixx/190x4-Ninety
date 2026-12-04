@@ -8,7 +8,7 @@ name: Pinned dependency watch
 # file it actually downloaded.
 #
 # NO automerge: the installer ships these bytes, so a human reads the diff.
-# winws/WinDivert are not here - engine-watch.yml compares their bytes directly.
+# winws2/WinDivert and the engine Lua scripts are not here - engine-watch.yml compares their bytes directly.
 
 on:
   schedule:

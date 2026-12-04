@@ -423,7 +423,7 @@ export function mountSettings(root, opts = {}) {
     void fillAboutDpiEngine(el);
   }
 
-  // The bypass engine version comes from winws itself (dpi_versions), not from the
+  // The bypass engine version comes from winws2 itself (dpi_versions), not from the
   // build passport: a baked-in value would diverge with a channel update.
   async function fillAboutDpiEngine(el) {
     const slot = el.querySelector("#about-dpi-engine");

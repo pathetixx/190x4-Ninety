@@ -1,16 +1,17 @@
-// Ninety · DPI bypass (winws engine). Starting/stopping the winws engine (zapret),
-// managing strategies and lists. winws loads the WinDivert kernel driver →
+// Ninety · DPI bypass on the zapret2 engine (winws2.exe). Starting/stopping the
+// engine, managing strategies and lists. winws2 loads the WinDivert kernel driver →
 // needs admin rights: before starting, the frontend ensures elevation (the same infra
-// as TUN: is_elevated/relaunch_elevated), winws starts as our child and
-// inherits the rights. Engine binaries are read-only in resource_dir (install dir),
-// lists are a writable copy in app_data (for excluding VPN nodes and the ipset mode).
+// as TUN: is_elevated/relaunch_elevated), winws2 starts as our child and
+// inherits the rights. The engine, its Lua scripts and the driver are read-only in
+// resource_dir (install dir); lists and payloads are a writable copy in app_data
+// (for excluding VPN nodes, the ipset mode and channel updates).
 //
 // backend↔frontend integration points: dpi_start/stop/running, dpi_strategies,
 // dpi_domains_count, dpi_set_active_vpn_endpoint (the main risk from the spike — the VPN
-// node must be excluded, otherwise winws mangles encrypted VLESS).
+// node must be excluded, otherwise the engine mangles encrypted VLESS).
 
 use std::net::IpAddr;
-use std::path::{Path, PathBuf, MAIN_SEPARATOR};
+use std::path::{Path, PathBuf};
 use std::process::Child;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -23,10 +24,15 @@ use std::time::{Duration, Instant};
 use tauri::{AppHandle, Emitter, Manager, State};
 
 mod custom;
+mod winws2;
+
+use winws2::{
+    assemble_argv, validate_strategy_args, ArgvContext, YoutubeWs, AUTO_HOSTLIST_FILE, ENGINE_EXE,
+};
 
 #[derive(Default)]
 pub struct DpiState {
-    // Child winws.exe. None — not running. The handle is mutable for try_wait/kill.
+    // Child winws2.exe. None — not running. The handle is mutable for try_wait/kill.
     child: Mutex<Option<Child>>,
     // Short start/autotest operations are serialized and get a generation.
     // stop bumps the generation: old async code after any await sees
@@ -283,9 +289,14 @@ struct Strategy {
 // published by the reviewed dpi-channel.yml workflow from a pinned Flowseal release.
 // Ninety pulls it on the fly,
 // verifies the minisign signature and applies it — WITHOUT updating the app. It carries only
-// data (strategies.json + lists + .bin); the engine ships via OTA (see engine-watch).
+// data (strategies.json, youtube-ws.json, blobs.json + lists + .bin); the engine and its
+// Lua scripts ship via OTA (see engine-watch).
+//
+// v2 is the zapret2 channel. The zapret1 channel ("dpi-channel") stays published for
+// earlier Ninety versions, and its generations are never read by this one: their
+// strategies are written for the other engine (see migrate_legacy_channel).
 const CHANNEL_BASE: &str =
-    "https://github.com/pathetixx/190x4-Ninety/releases/download/dpi-channel";
+    "https://github.com/pathetixx/190x4-Ninety/releases/download/dpi-channel-v2";
 const MAX_CHANNEL_BUNDLE_BYTES: u64 = 64 * 1024 * 1024;
 const MAX_CHANNEL_SIGNATURE_BYTES: u64 = 64 * 1024;
 const MAX_CHANNEL_TEXT_BYTES: u64 = 256 * 1024;
@@ -293,8 +304,17 @@ const MAX_CHANNEL_ENTRIES: usize = 2048;
 const MAX_CHANNEL_ENTRY_BYTES: u64 = 32 * 1024 * 1024;
 const MAX_CHANNEL_UNPACKED_BYTES: u64 = 256 * 1024 * 1024;
 static TEMP_FILE_SEQ: AtomicU64 = AtomicU64::new(0);
-const CHANNEL_POINTER_FILE: &str = "channel-current";
-const CHANNEL_GENERATIONS_DIR: &str = "channel-generations";
+const CHANNEL_POINTER_FILE: &str = "channel-v2-current";
+const CHANNEL_GENERATIONS_DIR: &str = "channel-v2-generations";
+// The zapret1 channel of earlier versions: only the user's own files are taken over.
+const LEGACY_CHANNEL_POINTER_FILE: &str = "channel-current";
+const LEGACY_CHANNEL_GENERATIONS_DIR: &str = "channel-generations";
+const CHANNEL_DATA_FILES: [&str; 4] = [
+    "strategies.json",
+    "version.txt",
+    "youtube-ws.json",
+    "blobs.json",
+];
 const CHANNEL_LIST_FILES: [&str; 4] = [
     "list-general.txt",
     "list-google.txt",
@@ -337,13 +357,11 @@ impl Drop for StagingDirGuard {
         }
     }
 }
-// Dedicated DPI channel key. New bundles are signed only with it.
+// Dedicated DPI channel key: the only key a v2 bundle is accepted with.
 // base64 of the minisign-pubkey file; it deliberately does NOT match the OTA updater key.
+// The legacy OTA key trusted by the zapret1 channel is not trusted here: v2 has
+// never been signed with it (docs/DPI_CHANNEL_KEY_ROTATION.md).
 const CHANNEL_DEDICATED_PUBKEY_B64: &str = "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IEQ4NDI2MThEQTc1QTVBMEYKUldRUFdscW5qV0ZDMklsd25RR2JhQlZLTWt3dmQ2L3gvSWozdTV4My9xS3Fhcy84MElXZ1h4LzYK";
-// Transitional trust: the already published dpi-channel is signed with the legacy OTA key.
-// Remove only in a separate release after manually rotating the channel, see
-// docs/DPI_CHANNEL_KEY_ROTATION.md.
-const CHANNEL_LEGACY_PUBKEY_B64: &str = "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDc1N0I1RTAwMEQ3MUQ3OUUKUldTZTEzRU5BRjU3ZGN3TkZoK28yeFRVa2tLdlhxNy8zUXo1aUdXN1lOSUE3MzZLUmVCRnFYamsK";
 
 // ── Paths ────────────────────────────────────────────────────────────
 // Engine directory in resources (read-only): <resource_dir>/dpi.
@@ -355,7 +373,7 @@ fn res_dpi(app: &AppHandle) -> Result<PathBuf, String> {
         .join("dpi");
     Ok(dir)
 }
-// monkey=true → the bin-monkey directory: the same winws.exe + cygwin1.dll, but a WinDivert.dll
+// monkey=true → the bin-monkey directory: the same winws2.exe + cygwin1.dll, but a WinDivert.dll
 // with patched wide strings (service WinDivert→Monkey, driver file
 // WinDivert64.sys→Monkey64.sys; the device name \\.\WinDivert is kept — it is
 // created by the .sys itself in DriverEntry, Monkey64.sys is byte-identical to WinDivert64.sys).
@@ -368,6 +386,10 @@ fn bin_dir(app: &AppHandle, monkey: bool) -> Result<PathBuf, String> {
 fn res_lists(app: &AppHandle) -> Result<PathBuf, String> {
     Ok(res_dpi(app)?.join("lists"))
 }
+// The reviewed Lua scripts (%LUA%): read-only, shipped and updated with the app only.
+fn res_lua(app: &AppHandle) -> Result<PathBuf, String> {
+    Ok(res_dpi(app)?.join("lua"))
+}
 
 fn valid_channel_generation_name(name: &str) -> bool {
     name.starts_with("gen-")
@@ -377,8 +399,10 @@ fn valid_channel_generation_name(name: &str) -> bool {
 
 fn validate_channel_generation(path: &Path) -> Result<(), String> {
     let required_files = [
-        path.join("strategies.json"),
-        path.join("version.txt"),
+        path.join(CHANNEL_DATA_FILES[0]),
+        path.join(CHANNEL_DATA_FILES[1]),
+        path.join(CHANNEL_DATA_FILES[2]),
+        path.join(CHANNEL_DATA_FILES[3]),
         path.join("lists").join(CHANNEL_LIST_FILES[0]),
         path.join("lists").join(CHANNEL_LIST_FILES[1]),
         path.join("lists").join(CHANNEL_LIST_FILES[2]),
@@ -465,6 +489,7 @@ fn newest_valid_channel_generation(generations: &Path, skip: Option<&str>) -> Op
 // "Update", which is what repairs it): we fall back to the previous intact
 // generation or to the built-in resources and remember that a sync is needed.
 fn resolve_channel_generation(dpi_data: &Path) -> ChannelResolution {
+    migrate_legacy_channel(dpi_data);
     let pointer = dpi_data.join(CHANNEL_POINTER_FILE);
     let generations = dpi_data.join(CHANNEL_GENERATIONS_DIR);
     let (problem, skip) = match std::fs::read_to_string(&pointer) {
@@ -503,6 +528,63 @@ fn resolve_channel_generation(dpi_data: &Path) -> ChannelResolution {
     ChannelResolution {
         active: fallback,
         pointer_broken: true,
+    }
+}
+
+// The user's own files in a zapret1 channel generation of an earlier version.
+const LEGACY_USER_FILES: [&str; 4] = [
+    "list-general-user.txt",
+    "list-exclude-user.txt",
+    "ipset-exclude-user.txt",
+    AUTO_HOSTLIST_FILE,
+];
+
+fn regular_file(path: &Path) -> bool {
+    std::fs::symlink_metadata(path).is_ok_and(|meta| meta.file_type().is_file())
+}
+
+/// The zapret1 channel of an earlier Ninety version. Its strategies and payloads
+/// are written for the other engine and are never read again; the user's own
+/// lists, the learned autolist and the UDP fake choice move into the app-data set
+/// that the bundled strategies (and the next v2 sync) start from. The legacy
+/// pointer is removed last, so an interrupted move is simply repeated. Only
+/// regular files are copied: the directory is writable without admin rights,
+/// and this runs in the elevated process.
+fn migrate_legacy_channel(dpi_data: &Path) {
+    let pointer = dpi_data.join(LEGACY_CHANNEL_POINTER_FILE);
+    let Ok(raw) = std::fs::read_to_string(&pointer) else {
+        return;
+    };
+    let generations = dpi_data.join(LEGACY_CHANNEL_GENERATIONS_DIR);
+    let name = raw.trim();
+    if valid_channel_generation_name(name) {
+        let source = generations.join(name);
+        let lists = dpi_data.join("lists");
+        if let Err(e) = std::fs::create_dir_all(&lists) {
+            report_channel_diagnostic(&format!("migrate zapret1 DPI lists: {e}"));
+            return;
+        }
+        for file in LEGACY_USER_FILES {
+            let from = source.join("lists").join(file);
+            if !regular_file(&from) {
+                continue;
+            }
+            if let Err(e) = copy_replace(&from, &lists.join(file), &format!("migrate {file}")) {
+                report_channel_diagnostic(&e);
+                return;
+            }
+        }
+        let selection = source.join("fake-selection.json");
+        if regular_file(&selection) {
+            let _ = copy_replace(
+                &selection,
+                &dpi_data.join("fake-selection.json"),
+                "migrate fake selection",
+            );
+        }
+    }
+    if std::fs::remove_file(&pointer).is_ok() {
+        let _ = std::fs::remove_dir_all(&generations);
     }
 }
 
@@ -693,7 +775,7 @@ fn ensure_lists(app: &AppHandle) -> Result<PathBuf, String> {
 }
 
 // Writable directory of .bin payloads: bin-data of the active generation or legacy
-// <app_data>/dpi/bin-data. The engine (winws.exe + driver) stays read-only in the
+// <app_data>/dpi/bin-data. The engine (winws2.exe + driver) stays read-only in the
 // resource. winws reads .bin by absolute path (%BIN%), regardless of cwd.
 fn bindata_dir(app: &AppHandle) -> Result<PathBuf, String> {
     let dir = match active_channel_generation(app)? {
@@ -717,7 +799,7 @@ fn bindata_dir(app: &AppHandle) -> Result<PathBuf, String> {
 fn ensure_bindata(app: &AppHandle, active: &ActiveStrategies) -> Result<PathBuf, String> {
     let dst = bindata_dir(app)?;
     if active.channel.is_none() && active_channel_generation(app)?.is_some() {
-        copy_missing_bundled_bins(app, &dst, &active.strategies)?;
+        copy_missing_bundled_bins(app, &dst, active)?;
     } else {
         sync_bundled_bindata(app, &dst)?;
     }
@@ -728,10 +810,10 @@ fn ensure_bindata(app: &AppHandle, active: &ActiveStrategies) -> Result<PathBuf,
 fn copy_missing_bundled_bins(
     app: &AppHandle,
     dst: &Path,
-    strategies: &[Strategy],
+    active: &ActiveStrategies,
 ) -> Result<(), String> {
     let src = bin_dir(app, false)?;
-    for name in referenced_bins(strategies) {
+    for name in referenced_bins(&active.strategies, &active.youtube_ws) {
         if !valid_bin_filename(&name) || dst.join(&name).is_file() {
             continue;
         }
@@ -1004,20 +1086,21 @@ fn reapply_fake_selection(app: &AppHandle, dir: &Path) -> Result<Vec<String>, St
 }
 
 // ── Strategies: source and argument allowlist ─────────────────────
-// Strategy arguments go to winws, which runs with
+// Strategy arguments go to winws2, which runs with
 // administrator rights, while the data directory is writable by a regular user.
 // So strategies.json is no longer read from disk on trust anywhere:
 //   - a channel strategy comes only from the signed bundle.zip of the active
 //     generation (the signature is checked on every read);
 //   - a built-in one comes from the executable itself (include_str!), the same build
-//     as the resource .bin files and lists;
+//     as the resource .bin files, Lua scripts and lists;
 //   - the legacy overlay <data>/dpi/strategies.json is ignored.
-// The second line of defense is a flag allowlist, a mirror of gen_strategies.py::validate_arg.
+// The second line of defense is the argument allowlist (winws2::validate_strategy_arg),
+// a mirror of gen_strategies.py::validate_arg.
 const BUNDLED_STRATEGIES_JSON: &str = include_str!("../dpi/strategies.json");
 const BUNDLED_STRATEGIES_VERSION: &str = include_str!("../dpi/version.txt");
+const BUNDLED_YOUTUBE_WS_JSON: &str = include_str!("../dpi/youtube-ws.json");
+const BUNDLED_BLOBS_JSON: &str = include_str!("../dpi/blobs.json");
 const MAX_STRATEGIES: usize = 64;
-const MAX_STRATEGY_ARGS: usize = 512;
-const MAX_STRATEGY_ARG_LEN: usize = 4096;
 
 fn bundled_strategies_version() -> String {
     let version = BUNDLED_STRATEGIES_VERSION.trim();
@@ -1028,198 +1111,9 @@ fn bundled_strategies_version() -> String {
     }
 }
 
-const DESYNC_VALUES: [&str; 9] = [
-    "fake",
-    "fake,fakedsplit",
-    "fake,hostfakesplit",
-    "fake,multidisorder",
-    "fake,multisplit",
-    "hostfakesplit",
-    "multisplit",
-    "syndata",
-    "syndata,multidisorder",
-];
-const FOOLING_VALUES: [&str; 3] = ["badseq", "ts", "ts,md5sig"];
-const L7_VALUES: [&str; 3] = ["quic", "discord,stun", "discord,stun,unknown"];
-const BIN_FLAGS: [&str; 6] = [
-    "--dpi-desync-fake-discord",
-    "--dpi-desync-fake-http",
-    "--dpi-desync-fake-quic",
-    "--dpi-desync-fake-stun",
-    "--dpi-desync-fake-unknown-udp",
-    "--dpi-desync-split-seqovl-pattern",
-];
-
-// List file flags: only our names under %LISTS%. The service
-// --hostlist-auto* flags and the active node exclusion are added by the app itself after
-// validation; a strategy cannot set them.
-fn allowed_list_values(flag: &str) -> Option<&'static [&'static str]> {
-    match flag {
-        "--hostlist" => Some(&[
-            "%LISTS%list-general.txt",
-            "%LISTS%list-general-user.txt",
-            "%LISTS%list-google.txt",
-        ]),
-        "--hostlist-exclude" => Some(&["%LISTS%list-exclude.txt", "%LISTS%list-exclude-user.txt"]),
-        "--ipset" => Some(&["%LISTS%ipset-all.txt"]),
-        "--ipset-exclude" => Some(&["%LISTS%ipset-exclude.txt", "%LISTS%ipset-exclude-user.txt"]),
-        _ => None,
-    }
-}
-
-fn bounded_int(value: &str, low: u64, high: u64) -> bool {
-    !value.is_empty()
-        && value.len() <= 19
-        && value.bytes().all(|b| b.is_ascii_digit())
-        && value
-            .parse::<u64>()
-            .is_ok_and(|n| (low..=high).contains(&n))
-}
-
-// %BIN%name.bin: only [A-Za-z0-9._-] characters, no ".." and no path separators.
-fn safe_bin_value(value: &str) -> bool {
-    let Some(name) = value.strip_prefix("%BIN%") else {
-        return false;
-    };
-    name.len() > ".bin".len()
-        && name.ends_with(".bin")
-        && !name.contains("..")
-        && name
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
-}
-
-fn safe_hex_value(value: &str) -> bool {
-    value.strip_prefix("0x").is_some_and(|hex| {
-        (2..=4096).contains(&hex.len()) && hex.bytes().all(|b| b.is_ascii_hexdigit())
-    })
-}
-
-// SAFE_DOMAIN from the generator: labels [A-Za-z0-9-] up to 63 characters without a hyphen at
-// the edges, at least two labels, the last one 2..63 Latin letters.
-fn safe_strategy_domain(value: &str) -> bool {
-    let labels: Vec<&str> = value.split('.').collect();
-    let Some((tld, rest)) = labels.split_last() else {
-        return false;
-    };
-    !rest.is_empty()
-        && (2..=63).contains(&tld.len())
-        && tld.bytes().all(|b| b.is_ascii_alphabetic())
-        && rest.iter().all(|label| {
-            (1..=63).contains(&label.len())
-                && !label.starts_with('-')
-                && !label.ends_with('-')
-                && label
-                    .bytes()
-                    .all(|b| b.is_ascii_alphanumeric() || b == b'-')
-        })
-}
-
-fn valid_port_list(value: &str, placeholder: &str) -> bool {
-    value.split(',').all(|part| {
-        if part == placeholder {
-            return true;
-        }
-        let (start, end) = part.split_once('-').unwrap_or((part, part));
-        let port = |raw: &str| -> Option<u32> {
-            if raw.is_empty() || raw.len() > 5 || !raw.bytes().all(|b| b.is_ascii_digit()) {
-                return None;
-            }
-            raw.parse().ok()
-        };
-        match (port(start), port(end)) {
-            (Some(start), Some(end)) => (1..=end).contains(&start) && end <= 65535,
-            _ => false,
-        }
-    })
-}
-
-// \d{1,5}(,(midsld|sniext+\d{1,5}))?
-fn valid_split_pos(value: &str) -> bool {
-    let short_number =
-        |raw: &str| (1..=5).contains(&raw.len()) && raw.bytes().all(|b| b.is_ascii_digit());
-    let (position, marker) = match value.split_once(',') {
-        Some((position, marker)) => (position, Some(marker)),
-        None => (value, None),
-    };
-    short_number(position)
-        && match marker {
-            None => true,
-            Some("midsld") => true,
-            Some(marker) => marker.strip_prefix("sniext+").is_some_and(short_number),
-        }
-}
-
-/// Validate one strategy argument before placeholder substitution. Mirror of
-/// gen_strategies.py::validate_arg: the channel generator already filters its output with it, and
-/// the client repeats the check because a disk sits between the signature and winws.
-fn validate_strategy_arg(arg: &str) -> Result<(), String> {
-    let reject =
-        || -> Result<(), String> { Err(format!("unsafe or unknown winws argument: {arg:?}")) };
-    if arg.len() > MAX_STRATEGY_ARG_LEN || arg.contains(['\0', '\r', '\n']) {
-        return reject();
-    }
-    let (flag, value) = match arg.split_once('=') {
-        Some((flag, value)) => (flag, Some(value)),
-        None => (arg, None),
-    };
-    let Some(value) = value else {
-        // Without a value only the section separator is allowed.
-        return if flag == "--new" { Ok(()) } else { reject() };
-    };
-    let ok = match flag {
-        "--dpi-desync" => DESYNC_VALUES.contains(&value),
-        "--dpi-desync-any-protocol" => value == "1",
-        "--dpi-desync-badseq-increment" => bounded_int(value, 0, 2_147_483_647),
-        "--dpi-desync-cutoff" => value.strip_prefix('n').is_some_and(|n| {
-            (1..=2).contains(&n.len())
-                && n.bytes().all(|b| b.is_ascii_digit())
-                && !n.starts_with('0')
-        }),
-        flag if BIN_FLAGS.contains(&flag) => safe_bin_value(value),
-        "--dpi-desync-fake-tls" => value == "!" || safe_bin_value(value) || safe_hex_value(value),
-        "--dpi-desync-fake-unknown" => safe_bin_value(value) || safe_hex_value(value),
-        "--dpi-desync-fakedsplit-pattern" => safe_hex_value(value),
-        "--dpi-desync-fooling" => FOOLING_VALUES.contains(&value),
-        "--dpi-desync-repeats" => bounded_int(value, 1, 1000),
-        "--dpi-desync-split-seqovl" => bounded_int(value, 0, 65535),
-        "--dpi-desync-split-pos" => valid_split_pos(value),
-        "--dpi-desync-fake-tls-mod" => {
-            value == "none"
-                || value
-                    .strip_prefix("rnd,dupsid,sni=")
-                    .is_some_and(safe_strategy_domain)
-        }
-        "--dpi-desync-hostfakesplit-mod" => value.strip_prefix("host=").is_some_and(|rest| {
-            safe_strategy_domain(rest.strip_suffix(",altorder=1").unwrap_or(rest))
-        }),
-        "--filter-l3" => value == "ipv4",
-        "--filter-l7" => L7_VALUES.contains(&value),
-        "--filter-tcp" | "--wf-tcp" => valid_port_list(value, "%GameFilterTCP%"),
-        "--filter-udp" | "--wf-udp" => valid_port_list(value, "%GameFilterUDP%"),
-        "--hostlist-domains" | "--hostlist-exclude-domains" => {
-            value.split(',').all(safe_strategy_domain)
-        }
-        "--ip-id" => value == "zero",
-        flag => allowed_list_values(flag).is_some_and(|allowed| allowed.contains(&value)),
-    };
-    if ok {
-        Ok(())
-    } else {
-        reject()
-    }
-}
-
-fn validate_strategy_args(args: &[String]) -> Result<(), String> {
-    if args.is_empty() || args.len() > MAX_STRATEGY_ARGS {
-        return Err(format!("invalid winws argument count: {}", args.len()));
-    }
-    args.iter().try_for_each(|arg| validate_strategy_arg(arg))
-}
-
 // Parse strategies.json and keep only strategies that fully passed
 // the allowlist. A strategy with a forbidden argument is neither fixed nor
-// truncated — it is dropped entirely: a partial winws argv is a different profile.
+// truncated — it is dropped entirely: a partial winws2 argv is a different profile.
 fn parse_checked_strategies(raw: &str) -> Result<Vec<Strategy>, String> {
     let parsed: Vec<Strategy> =
         serde_json::from_str(raw).map_err(|e| format!("parse strategies.json: {e}"))?;
@@ -1234,13 +1128,17 @@ fn parse_checked_strategies(raw: &str) -> Result<Vec<Strategy>, String> {
         }
     }
     if checked.is_empty() {
-        return Err("no strategy passed the winws argument allowlist".into());
+        return Err("no strategy passed the winws2 argument allowlist".into());
     }
     Ok(checked)
 }
 
 struct ActiveStrategies {
     strategies: Vec<Strategy>,
+    // The YouTube video mode set shipped with exactly these strategies.
+    youtube_ws: YoutubeWs,
+    // The blobs.lua table of the set, for pasted Flowseal lines.
+    blobs: std::collections::BTreeMap<String, String>,
     // Version of exactly the set the strategies were taken from.
     version: String,
     // The generation whose signed bundle provided the strategies; None — the built-in set.
@@ -1251,29 +1149,62 @@ struct ActiveStrategies {
     needs_resync: bool,
 }
 
-// Strategies and version from the generation's signed bundle (one signature check).
-fn signed_generation_strategies(generation: &Path) -> Result<(Vec<Strategy>, String), String> {
-    let entries = read_signed_bundle_entries(
-        generation,
-        &[Path::new("strategies.json"), Path::new("version.txt")],
+// The parts of a strategy set that travel together: strategies, YouTube modes,
+// blob table and version. Built-in and channel sets go through the same checks.
+struct StrategySet {
+    strategies: Vec<Strategy>,
+    youtube_ws: YoutubeWs,
+    blobs: std::collections::BTreeMap<String, String>,
+    version: String,
+}
+
+fn parse_strategy_set(
+    strategies: &str,
+    version: &str,
+    youtube_ws: &str,
+    blobs: &str,
+) -> Result<StrategySet, String> {
+    Ok(StrategySet {
+        strategies: parse_checked_strategies(strategies)?,
+        youtube_ws: YoutubeWs::parse(youtube_ws)?,
+        blobs: winws2::parse_blob_table(blobs)?,
+        version: version.trim().to_string(),
+    })
+}
+
+fn bundled_strategy_set() -> Result<StrategySet, String> {
+    let mut set = parse_strategy_set(
+        BUNDLED_STRATEGIES_JSON,
+        BUNDLED_STRATEGIES_VERSION,
+        BUNDLED_YOUTUBE_WS_JSON,
+        BUNDLED_BLOBS_JSON,
     )?;
-    let strategies = parse_checked_strategies(&entries[0])?;
-    let version = entries[1].trim().to_string();
-    if !valid_channel_version(&version) {
+    set.version = bundled_strategies_version();
+    Ok(set)
+}
+
+// The set from the generation's signed bundle (one signature check).
+fn signed_generation_set(generation: &Path) -> Result<StrategySet, String> {
+    let relatives: Vec<&Path> = CHANNEL_DATA_FILES.iter().map(Path::new).collect();
+    let entries = read_signed_bundle_entries(generation, &relatives)?;
+    let set = parse_strategy_set(&entries[0], &entries[1], &entries[2], &entries[3])?;
+    if !valid_channel_version(&set.version) {
         return Err("signed DPI bundle has an invalid version".into());
     }
-    Ok((strategies, version))
+    Ok(set)
 }
 
 fn load_strategies_from(dpi_data: &Path) -> Result<ActiveStrategies, String> {
     let resolution = resolve_channel_generation(dpi_data);
     let mut needs_resync = resolution.pointer_broken;
     if let Some(generation) = resolution.active {
-        match signed_generation_strategies(&generation) {
-            Ok((strategies, version)) => {
+        match signed_generation_set(&generation) {
+            Ok(set) => {
                 return Ok(ActiveStrategies {
-                    strategies,
-                    version,
+                    strategies: set.strategies,
+                    youtube_ws: set.youtube_ws,
+                    blobs: set.blobs,
+                    version: set.version,
                     channel: Some(generation),
                     needs_resync,
                 })
@@ -1287,9 +1218,12 @@ fn load_strategies_from(dpi_data: &Path) -> Result<ActiveStrategies, String> {
             }
         }
     }
+    let set = bundled_strategy_set()?;
     Ok(ActiveStrategies {
-        strategies: parse_checked_strategies(BUNDLED_STRATEGIES_JSON)?,
-        version: bundled_strategies_version(),
+        strategies: set.strategies,
+        youtube_ws: set.youtube_ws,
+        blobs: set.blobs,
+        version: set.version,
         channel: None,
         needs_resync,
     })
@@ -1328,7 +1262,7 @@ fn write_ipset_mode(app: &AppHandle, lists: &Path, mode: &str) -> Result<(), Str
             write_replace(&target, "203.0.113.113/32\n", "ipset off")?;
         }
         // "any" and "auto": an empty ipset = "don't filter by IP". In "auto" the sections
-        // are additionally re-gated onto the autohostlist (gate_by_autohostlist),
+        // are additionally re-gated onto the autohostlist (winws2::assemble_argv),
         // and they no longer have their own IP filter.
         _ => {
             write_replace(&target, "", "ipset any")?;
@@ -1379,241 +1313,8 @@ fn trim_auto_hostlist_log(path: &Path) {
     let _ = std::fs::write(path, tail);
 }
 
-// Strip the Windows verbatim prefix (`\\?\C:\…` → `C:\…`, `\\?\UNC\srv\…` →
-// `\\srv\…`). resource_dir()/canonicalize on Windows return such a path;
-// CreateProcess accepts it, but winws itself opens .bin with its own parser, which
-// doesn't understand `\\?\` → "could not read …". We strip it for strings that go into args.
-fn strip_verbatim(p: &str) -> String {
-    if let Some(rest) = p.strip_prefix(r"\\?\UNC\") {
-        format!(r"\\{rest}")
-    } else if let Some(rest) = p.strip_prefix(r"\\?\") {
-        rest.to_string()
-    } else {
-        p.to_string()
-    }
-}
-
-// Substitutes the batch file's placeholders with absolute paths/ports.
-fn subst(arg: &str, bin: &str, lists: &str, g_tcp: &str, g_udp: &str) -> String {
-    let binp = format!("{bin}{MAIN_SEPARATOR}");
-    let listp = format!("{lists}{MAIN_SEPARATOR}");
-    arg.replace("%BIN%", &binp)
-        .replace("%LISTS%", &listp)
-        .replace("%GameFilterTCP%", g_tcp)
-        .replace("%GameFilterUDP%", g_udp)
-        .replace("%GameFilter%", g_tcp)
-}
-
-// [0] — exclusion by domain, [1] — by IP. They are distributed across sections differently, see
-// spread_exclusion_across_sections.
-fn active_vpn_exclusion_args(lists: &Path) -> [String; 2] {
-    let active_domain = lists.join("active-vpn-domain.txt");
-    let active_ip = lists.join("active-vpn-ip.txt");
-    [
-        format!(
-            "--hostlist-exclude={}",
-            strip_verbatim(&active_domain.to_string_lossy())
-        ),
-        format!(
-            "--ipset-exclude={}",
-            strip_verbatim(&active_ip.to_string_lossy())
-        ),
-    ]
-}
-
-// The argument that creates a hostlist collection in a winws profile. It is the presence
-// of the collection (not its contents) that turns on the engine's known-host requirement —
-// see spread_exclusion_across_sections.
-fn is_hostlist_arg(arg: &str) -> bool {
-    matches!(
-        arg.split('=').next().unwrap_or(arg),
-        "--hostlist"
-            | "--hostlist-domains"
-            | "--hostlist-exclude"
-            | "--hostlist-exclude-domains"
-            | "--hostlist-auto"
-    )
-}
-
-/// Distribute the active VPN endpoint exclusion across the strategy's sections.
-///
-/// In winws syntax `--new` opens a new section, and filters apply only
-/// within their own: an exclusion at the end of the line covered exactly the last section, while
-/// VLESS to the server goes over TCP:443, i.e. through a different one.
-///
-/// BUT `--hostlist-exclude` must not be spread into every section indiscriminately. In zapret
-/// (`nfq/desync.c`, `dp_match`) a profile with a non-empty hostlist collection doesn't
-/// match at all if the host is unknown:
-///
-/// ```text
-/// if (!dp->hostlist_auto && !hostname && !bHostlistsEmpty) return false;
-/// ```
-///
-/// Discord voice (`--filter-l7=discord,stun`) and the Game Filter sections
-/// (`--dpi-desync-any-protocol=1`) have no host by definition — that's why Flowseal
-/// left them without hostlists. Our argument made the collection non-empty, the profile
-/// stopped matching, voice UDP desync wasn't applied at all, and the ping in
-/// the voice channel went through the roof. An empty file doesn't fill the collection
-/// (`hostlist_collection_is_empty` looks at the loaded pool), so the bug hit
-/// only those whose node address is a domain.
-///
-/// Result: `--ipset-exclude` goes into every section (the ipset check doesn't look
-/// at the host), `--hostlist-exclude` only where a hostlist already exists and the host
-/// is needed anyway. Both files always stay in argv, even when empty: winws
-/// rereads them by mtime, and a node switch applies without restarting the engine.
-fn spread_exclusion_across_sections(args: Vec<String>, exclusion: &[String; 2]) -> Vec<String> {
-    let [hostlist_exclude, ipset_exclude] = exclusion;
-    let sections = args.iter().filter(|a| a.as_str() == "--new").count() + 1;
-    let mut out = Vec::with_capacity(args.len() + sections * exclusion.len());
-    let mut section: Vec<String> = Vec::new();
-    let flush = |section: &mut Vec<String>, out: &mut Vec<String>| {
-        let hostname_aware = section.iter().any(|a| is_hostlist_arg(a.as_str()));
-        out.append(section);
-        if hostname_aware {
-            out.push(hostlist_exclude.clone());
-        }
-        out.push(ipset_exclude.clone());
-    };
-    for arg in args {
-        if arg == "--new" {
-            flush(&mut section, &mut out);
-            out.push(arg);
-        } else {
-            section.push(arg);
-        }
-    }
-    flush(&mut section, &mut out);
-    out
-}
-
-/// The game filter must not depend on the IPset switch.
-///
-/// The Game Filter sections were gated by the shared `ipset-all.txt`, and its contents are dictated by
-/// the IPset mode: in "off" a known-nonexistent 203.0.113.113/32 is written there,
-/// and game traffic desync wasn't applied to a single packet — the
-/// "Game filter" toggle silently did nothing. In "loaded" the result is essentially the same:
-/// the list of blocked IPs doesn't contain game servers (Photon, Vivox), for
-/// which the filter is turned on in the first place, so again there are no matches.
-///
-/// So the game sections get their own ipset-game.txt, always empty:
-/// an empty ipset collection in winws means "don't filter by IP", not "didn't
-/// match" (the IPset=Any mode relies on exactly this property). Exclusions
-/// (`--ipset-exclude`, including the active VPN node) are added separately in
-/// spread_exclusion_across_sections and aren't touched here — the node stays
-/// protected.
-///
-/// A section is considered a game section if `--filter-tcp/udp` matches the range
-/// substituted by game_filter. Called only when the filter is on: with
-/// "off" the range degenerates into placeholder port 12, and there is nothing to replace.
-fn ungate_game_ipset(args: Vec<String>, lists: &Path, g_tcp: &str, g_udp: &str) -> Vec<String> {
-    let gated = format!(
-        "--ipset={}",
-        strip_verbatim(&lists.join("ipset-all.txt").to_string_lossy())
-    );
-    let ungated = format!(
-        "--ipset={}",
-        strip_verbatim(&lists.join("ipset-game.txt").to_string_lossy())
-    );
-    let markers = [
-        format!("--filter-tcp={g_tcp}"),
-        format!("--filter-udp={g_udp}"),
-    ];
-
-    let mut out = Vec::with_capacity(args.len());
-    let mut section: Vec<String> = Vec::new();
-    let flush = |section: &mut Vec<String>, out: &mut Vec<String>| {
-        let is_game = section.iter().any(|a| markers.contains(a));
-        for arg in section.drain(..) {
-            if is_game && arg == gated {
-                out.push(ungated.clone());
-            } else {
-                out.push(arg);
-            }
-        }
-    };
-    for arg in args {
-        if arg == "--new" {
-            flush(&mut section, &mut out);
-            out.push(arg);
-        } else {
-            section.push(arg);
-        }
-    }
-    flush(&mut section, &mut out);
-    out
-}
-
-// Autolist of blocked domains: winws maintains it itself in the "Blocked
-// only" mode. The file name is known both to ensure_lists (creates it empty) and to the view/clear
-// commands, so there is one literal for all of them.
-const AUTO_HOSTLIST_FILE: &str = "list-auto.txt";
-// Detection thresholds. They match zapret's defaults (3 events in 60 s, 3
-// retransmissions) but are passed explicitly: the number is shown to the user in a UI hint,
-// and a silent default change in the engine must not make that hint wrong.
-const AUTO_FAIL_THRESHOLD: u32 = 3;
-const AUTO_RETRANS_THRESHOLD: u32 = 3;
-
-/// "Blocked only" mode: re-gate the strategy onto the winws autolist.
-///
-/// In the "All sites" mode the sections with `--ipset=ipset-all.txt` are ungated by an empty
-/// ipset (an empty collection = "don't filter by IP"), and desync hits any
-/// domain except the exclusions. This harms sites that aren't blocked:
-/// the fake packet reaches the server, and if the server doesn't discard it by the selected
-/// `--dpi-desync-fooling`, it accepts the fake instead of the real ClientHello —
-/// the site stops opening until the domain is added to the exclusions by hand.
-///
-/// `--hostlist-auto` flips the logic: a domain that isn't in any
-/// list goes WITHOUT the bypass, and winws watches the response (retransmissions of the first
-/// request with the host, RST, an HTTP redirect to a foreign second-level domain) and
-/// records in the file only what behaves as blocked. A profile with
-/// autohostlist always wins by the l3/l4/l7 filter, but desync is applied
-/// only to hosts from the file — see nfq/desync.c, the "not applying tampering to
-/// this request" branch (identical for TCP and QUIC).
-///
-/// Game sections (`--dpi-desync-any-protocol=1`) are left alone: their traffic has
-/// no host by definition, autohostlist gives nothing there and would only replace
-/// a clear IP gate with a profile that always wins.
-fn gate_by_autohostlist(args: Vec<String>, lists: &Path) -> Vec<String> {
-    let gated = format!(
-        "--ipset={}",
-        strip_verbatim(&lists.join("ipset-all.txt").to_string_lossy())
-    );
-    let auto = format!(
-        "--hostlist-auto={}",
-        strip_verbatim(&lists.join(AUTO_HOSTLIST_FILE).to_string_lossy())
-    );
-
-    let mut out = Vec::with_capacity(args.len());
-    let mut section: Vec<String> = Vec::new();
-    let flush = |section: &mut Vec<String>, out: &mut Vec<String>| {
-        let any_protocol = section
-            .iter()
-            .any(|a| a.as_str() == "--dpi-desync-any-protocol=1");
-        for arg in section.drain(..) {
-            if !any_protocol && arg == gated {
-                out.push(auto.clone());
-                out.push(format!(
-                    "--hostlist-auto-fail-threshold={AUTO_FAIL_THRESHOLD}"
-                ));
-                out.push(format!(
-                    "--hostlist-auto-retrans-threshold={AUTO_RETRANS_THRESHOLD}"
-                ));
-            } else {
-                out.push(arg);
-            }
-        }
-    };
-    for arg in args {
-        if arg == "--new" {
-            flush(&mut section, &mut out);
-            out.push(arg);
-        } else {
-            section.push(arg);
-        }
-    }
-    flush(&mut section, &mut out);
-    out
-}
+// The argv transforms (YouTube mode, paths, game ipset, autolist gate, VPN
+// endpoint exclusion) live in winws2::assemble_argv.
 
 // Autolist domains for the UI: newest first, duplicates and comments dropped.
 // winws maintains the file (appends to the end); we only read and rewrite it.
@@ -1659,7 +1360,8 @@ fn path_is_inside(path: &str, root: &str) -> bool {
     !root.is_empty() && path.starts_with(root) && path[root.len()..].starts_with(['\\', '/'])
 }
 
-// Remove an ORPHANED winws.exe FROM ANOTHER Ninety INSTANCE. Returns true if at least
+// Remove an ORPHANED engine (winws2.exe, or winws.exe of an earlier version) FROM
+// ANOTHER Ninety INSTANCE. Returns true if at least
 // one was killed. Called from dpi_start before spawning our own winws: at that point
 // our child is no longer alive (dedup would have returned "already running"), so a live winws from
 // our engine directory is an orphan of a second Ninety instance (elevation starts
@@ -1677,16 +1379,17 @@ fn kill_stray_winws(dpi_root: &Path) -> bool {
     // PowerShell with a CIM query took a second or two to start on every bypass
     // launch, and with a hung WMI it waited without any timeout.
     // res_dpi may arrive in verbatim form — strip it for the prefix comparison.
-    let root = strip_verbatim(&dpi_root.to_string_lossy()).to_lowercase();
+    let root = winws2::strip_verbatim(&dpi_root.to_string_lossy()).to_lowercase();
     let mut killed = false;
     for pid in crate::netproc::running_pids() {
         let Some(path) = crate::netproc::process_image_path(pid) else {
             continue;
         };
         let path = path.to_lowercase();
+        // winws.exe — the zapret1 engine of an earlier version that outlived an update.
         let is_winws = Path::new(&path)
             .file_name()
-            .is_some_and(|name| name == "winws.exe");
+            .is_some_and(|name| name == winws2::ENGINE_EXE || name == winws2::LEGACY_ENGINE_EXE);
         // Not our engine directory → someone else's winws, leave it alone.
         if !is_winws || !path_is_inside(&path, &root) {
             continue;
@@ -1762,7 +1465,7 @@ pub async fn dpi_fake_payloads(
     let dir = ensure_bindata(&app, &active)?;
     let options = fake_options(&dir)?;
     let selection = load_fake_selection(&app);
-    let referenced = referenced_bins(&active.strategies);
+    let referenced = referenced_bins(&active.strategies, &active.youtube_ws);
     let discord_supported =
         referenced.contains(ACTIVE_DISCORD_FAKE) && dir.join(ACTIVE_DISCORD_FAKE).is_file();
     let game_supported =
@@ -1898,7 +1601,7 @@ fn remember_owned_driver_services(state: &DpiState, bin: &Path) {
     use std::os::windows::process::CommandExt;
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
     let sc = system32("sc.exe");
-    let owned_root = strip_verbatim(&bin.to_string_lossy()).to_lowercase();
+    let owned_root = winws2::strip_verbatim(&bin.to_string_lossy()).to_lowercase();
     let mut owned = state.owned_services.lock_recover();
     for svc in ["WinDivert", "WinDivert14", "Monkey"] {
         let Ok(mut child) = std::process::Command::new(&sc)
@@ -1978,7 +1681,13 @@ fn launch_args(
             .find(|item| item.id == strategy_id)
             .ok_or_else(not_found)?;
         let broken_prefix = custom_broken_prefix(&item.name);
-        let report = custom::check_tokens(&item.args, &|_| true);
+        let report = custom::check_tokens(
+            &item.args,
+            &custom::CheckContext {
+                bin_exists: &|_| true,
+                blobs: &active.blobs,
+            },
+        );
         if let Some(issue) = report.first_error() {
             return Err(format!("{broken_prefix} {}", issue.token()));
         }
@@ -2001,60 +1710,36 @@ fn launch_args(
     })
 }
 
-fn game_filter_ports(game_filter: &str) -> (&'static str, &'static str) {
-    match game_filter {
-        "tcpudp" => ("1024-65535", "1024-65535"),
-        _ => ("12", "12"), // off — a harmless single port (like Flowseal's default)
-    }
+// What a launch substitutes besides the strategy itself.
+struct LaunchSetup<'a> {
+    game_filter: &'a str,
+    ipset: &'a str,
+    // The YouTube video mode the user picked: None — the set's default.
+    youtube_ws: Option<&'a str>,
+    auto_debug_log: Option<&'a Path>,
 }
 
-// The winws argv for a strategy after every substitution the app owns: paths,
-// the game ipset, the autolist gate and the VPN endpoint exclusion. The real
-// launch and the custom-strategy dry run share it, so the engine checks exactly
-// what would start.
-fn assemble_argv(
+// The winws2 argv for a strategy of the active set: see winws2::assemble_argv.
+fn build_argv(
+    app: &AppHandle,
+    active: &ActiveStrategies,
     strategy_args: &[String],
     bindata: &Path,
     lists: &Path,
-    game_filter: &str,
-    ipset: &str,
-    auto_debug_log: Option<&Path>,
-) -> Vec<String> {
-    let (g_tcp, g_udp) = game_filter_ports(game_filter);
-    let bindata_s = strip_verbatim(&bindata.to_string_lossy());
-    let lists_s = strip_verbatim(&lists.to_string_lossy());
-    let args: Vec<String> = strategy_args
-        .iter()
-        .map(|a| subst(a, &bindata_s, &lists_s, g_tcp, g_udp))
-        .collect();
-    // The active VPN endpoint gets separate managed files: a node switch replaces
-    // the value, doesn't accumulate old addresses and doesn't touch user exclusions.
-    // Game sections come before distributing exclusions: we lift the ipset gate from them, otherwise
-    // with IPset=Off/Loaded the game filter matches nothing (see ungate_game_ipset).
-    let args = if game_filter == "tcpudp" {
-        ungate_game_ipset(args, lists, g_tcp, g_udp)
-    } else {
-        args
+    setup: &LaunchSetup<'_>,
+) -> Result<Vec<String>, String> {
+    let lua = res_lua(app)?;
+    let ctx = ArgvContext {
+        bindata,
+        lists,
+        lua: &lua,
+        game_filter: setup.game_filter,
+        ipset: setup.ipset,
+        youtube_ws: &active.youtube_ws,
+        youtube_mode: active.youtube_ws.resolve(setup.youtube_ws),
+        auto_debug_log: setup.auto_debug_log,
     };
-    // "Blocked only": the sections that are ungated by an empty ipset in "All sites"
-    // are switched to the winws autolist — the bypass applies only to domains
-    // that behaved as blocked.
-    let args = if ipset == "auto" {
-        let mut args = gate_by_autohostlist(args, lists);
-        if let Some(log) = auto_debug_log {
-            args.insert(
-                0,
-                format!(
-                    "--hostlist-auto-debug={}",
-                    strip_verbatim(&log.to_string_lossy())
-                ),
-            );
-        }
-        args
-    } else {
-        args
-    };
-    spread_exclusion_across_sections(args, &active_vpn_exclusion_args(lists))
+    Ok(assemble_argv(strategy_args, &ctx))
 }
 
 // Whether a payload named by a custom strategy is available to winws: the
@@ -2079,14 +1764,20 @@ fn custom_issue(code: &str, arg: &str) -> String {
 }
 
 /// Live check of a custom strategy for the editor: issues per section, the
-/// canonical sections and the final winws arguments. Accepts winws options, a
-/// line from a zapret .bat file or JSON in the built-in strategy format.
+/// canonical sections and the final winws2 arguments. Accepts winws2 options, a
+/// line from a Flowseal 2.x .bat file or JSON in the built-in strategy format.
 #[tauri::command]
 pub async fn dpi_custom_check(app: AppHandle, text: String) -> Result<serde_json::Value, String> {
     tauri::async_runtime::spawn_blocking(move || {
         let active = load_strategies(&app)?;
         let bin_exists = custom_bin_lookup(&app, &active)?;
-        let report = custom::check_text(&text, &bin_exists);
+        let report = custom::check_text(
+            &text,
+            &custom::CheckContext {
+                bin_exists: &bin_exists,
+                blobs: &active.blobs,
+            },
+        );
         serde_json::to_value(&report).map_err(|e| format!("serialize check: {e}"))
     })
     .await
@@ -2117,15 +1808,14 @@ impl DryRunResult {
     }
 }
 
-// A running winws refuses a second copy with the same WinDivert filter, even in
-// --dry-run. One extra port makes the filter differ without touching what the
-// check is about.
+// --dry-run checks the options, lists and payloads without opening the driver
+// (and without initializing Lua). A running winws2 would refuse a second copy
+// with the same WinDivert filter, so the duplicate check is switched off.
 fn dry_run_argv(mut argv: Vec<String>) -> Vec<String> {
-    match argv.iter_mut().find(|arg| arg.starts_with("--wf-tcp=")) {
-        Some(arg) => arg.push_str(",1"),
-        None => argv.insert(0, "--wf-tcp=1".to_string()),
-    }
-    argv.insert(0, "--dry-run".to_string());
+    argv.splice(
+        0..0,
+        ["--dry-run".to_string(), "--wf-dup-check=0".to_string()],
+    );
     argv
 }
 
@@ -2151,14 +1841,14 @@ fn run_dry_run(exe: &Path, bin: &Path, argv: &[String]) -> DryRunResult {
         .spawn();
     let mut child = match spawned {
         Ok(child) => child,
-        // winws.exe asks for administrator rights in its manifest.
+        // winws2.exe asks for administrator rights in its manifest.
         Err(e) if e.raw_os_error() == Some(ERROR_ELEVATION_REQUIRED) => {
             return DryRunResult::status("needsAdmin")
         }
         Err(e) => {
             return DryRunResult {
                 status: "failed",
-                output: format!("spawn winws: {e}"),
+                output: format!("spawn winws2: {e}"),
                 warnings: Vec::new(),
             }
         }
@@ -2195,7 +1885,7 @@ fn run_dry_run(exe: &Path, bin: &Path, argv: &[String]) -> DryRunResult {
                 std::thread::sleep(Duration::from_millis(50));
             }
             _ => {
-                let _ = terminate_child_bounded(&mut child, "winws --dry-run");
+                let _ = terminate_child_bounded(&mut child, "winws2 --dry-run");
                 return DryRunResult::status("timeout");
             }
         }
@@ -2221,8 +1911,9 @@ fn run_dry_run(_exe: &Path, _bin: &Path, _argv: &[String]) -> DryRunResult {
     DryRunResult::status("unavailable")
 }
 
-/// Ask winws itself whether it accepts a custom strategy: `--dry-run` with the
-/// argv the launch would build for the current game filter and bypass scope.
+/// Ask winws2 itself whether it accepts a custom strategy: `--dry-run` with the
+/// argv the launch would build for the current game filter, bypass scope and
+/// YouTube video mode.
 #[tauri::command]
 pub async fn dpi_custom_verify(
     app: AppHandle,
@@ -2230,17 +1921,24 @@ pub async fn dpi_custom_verify(
     text: String,
     game_filter: String,
     ipset: String,
+    youtube_ws: Option<String>,
 ) -> Result<serde_json::Value, String> {
     let (exe, bin, argv) = {
         let _data = state.data.lock().await;
         let active = load_strategies(&app)?;
         let bin_exists = custom_bin_lookup(&app, &active)?;
-        let report = custom::check_text(&text, &bin_exists);
+        let report = custom::check_text(
+            &text,
+            &custom::CheckContext {
+                bin_exists: &bin_exists,
+                blobs: &active.blobs,
+            },
+        );
         if let Some(issue) = report.first_error() {
             return Err(issue.token());
         }
         let bin = bin_dir(&app, false)?;
-        let exe = bin.join("winws.exe");
+        let exe = bin.join(ENGINE_EXE);
         if !exe.exists() {
             return Err(crate::util::i18n_error_with(
                 "backend.dpi.winwsMissing",
@@ -2252,12 +1950,24 @@ pub async fn dpi_custom_verify(
         let lists = ensure_lists(&app)?;
         write_ipset_mode(&app, &lists, &ipset)?;
         let bindata = ensure_bindata(&app, &active)?;
-        let argv = assemble_argv(&report.args, &bindata, &lists, &game_filter, &ipset, None);
+        let argv = build_argv(
+            &app,
+            &active,
+            &report.args,
+            &bindata,
+            &lists,
+            &LaunchSetup {
+                game_filter: &game_filter,
+                ipset: &ipset,
+                youtube_ws: youtube_ws.as_deref(),
+                auto_debug_log: None,
+            },
+        )?;
         (exe, bin, dry_run_argv(argv))
     };
     let result = tauri::async_runtime::spawn_blocking(move || run_dry_run(&exe, &bin, &argv))
         .await
-        .map_err(|e| format!("winws dry run did not finish: {e}"))?;
+        .map_err(|e| format!("winws2 dry run did not finish: {e}"))?;
     serde_json::to_value(&result).map_err(|e| format!("serialize dry run: {e}"))
 }
 
@@ -2285,7 +1995,13 @@ pub async fn dpi_custom_save(
         .map(|b| b.trim().to_string())
         .filter(|b| active.strategies.iter().any(|s| s.id == *b));
     let bin_exists = custom_bin_lookup(&app, &active)?;
-    let report = custom::check_text(&text, &bin_exists);
+    let report = custom::check_text(
+        &text,
+        &custom::CheckContext {
+            bin_exists: &bin_exists,
+            blobs: &active.blobs,
+        },
+    );
     if let Some(issue) = report.first_error() {
         return Err(issue.token());
     }
@@ -2377,7 +2093,7 @@ fn strategy_file_dialog(app: &AppHandle) -> tauri_plugin_dialog::FileDialogBuild
         .dialog()
         .file()
         .add_filter("JSON", &["json"])
-        .add_filter("zapret .bat / .txt", &["bat", "cmd", "txt"]);
+        .add_filter("zapret2 .bat / .txt", &["bat", "cmd", "txt"]);
     if let Some(window) = app.get_webview_window("main") {
         builder = builder.set_parent(&window);
     }
@@ -2399,7 +2115,7 @@ fn read_strategy_file(path: &Path) -> Result<String, String> {
     Ok(text.trim_start_matches('\u{feff}').to_string())
 }
 
-/// Pick a strategy file (JSON in the built-in format, or a zapret .bat) in the
+/// Pick a strategy file (JSON in the built-in format, or a Flowseal 2.x .bat) in the
 /// system dialog and return its text for the editor. `None` — the dialog was closed.
 #[tauri::command]
 pub async fn dpi_custom_import_file(app: AppHandle) -> Result<Option<String>, String> {
@@ -2464,12 +2180,14 @@ pub async fn dpi_custom_export_file(
     .map_err(|e| format!("strategy export did not finish: {e}"))?
 }
 
-/// Starts winws with the selected strategy. game_filter: "off"|"tcpudp";
+/// Starts winws2 with the selected strategy. game_filter: "off"|"tcpudp";
 /// ipset — the bypass scope: "any" (all domains) | "auto" (only those
-/// that winws itself detected as blocked) | "loaded" (IPs from ipset-all) |
-/// "off" (only domains from the lists). Must be called from an elevated process.
+/// that winws2 itself detected as blocked) | "loaded" (IPs from ipset-all) |
+/// "off" (only domains from the lists). youtube_ws — the YouTube video mode id,
+/// "disabled", or None for the set's default. Must be called from an elevated process.
 /// Returns the session id (generation): the dpi:exited event is tagged with it if
-/// this winws later crashes on its own.
+/// this winws2 later crashes on its own.
+#[allow(clippy::too_many_arguments)] // Tauri IPC: named fields form the wire contract.
 #[tauri::command]
 pub async fn dpi_start(
     app: AppHandle,
@@ -2477,6 +2195,7 @@ pub async fn dpi_start(
     strategy_id: String,
     game_filter: String,
     ipset: String,
+    youtube_ws: Option<String>,
     monkey: bool,
     logs_disabled: Option<bool>,
 ) -> Result<u64, String> {
@@ -2513,7 +2232,7 @@ pub async fn dpi_start(
     let launch = launch_args(&app, &active, &strategy_id)?;
 
     let bin = bin_dir(&app, monkey)?;
-    let exe = bin.join("winws.exe");
+    let exe = bin.join(ENGINE_EXE);
     if !exe.exists() {
         return Err(crate::util::i18n_error_with(
             "backend.dpi.winwsMissing",
@@ -2524,7 +2243,7 @@ pub async fn dpi_start(
     write_ipset_mode(&app, &lists, &ipset)?;
 
     // %BIN% → writable bin-data (the channel overlay), NOT the engine: cwd below stays
-    // on the read-only resource (winws.exe + WinDivert.dll are loaded from there).
+    // on the read-only resource (winws2.exe + WinDivert.dll are loaded from there).
     let bindata = ensure_bindata(&app, &active)?;
     // A payload missing from the set would make winws exit with "could not read":
     // name the file instead of showing the engine's raw output.
@@ -2544,14 +2263,19 @@ pub async fn dpi_start(
     } else {
         None
     };
-    let args = assemble_argv(
+    let args = build_argv(
+        &app,
+        &active,
         &launch.args,
         &bindata,
         &lists,
-        &game_filter,
-        &ipset,
-        auto_debug_log.as_deref(),
-    );
+        &LaunchSetup {
+            game_filter: &game_filter,
+            ipset: &ipset,
+            youtube_ws: youtube_ws.as_deref(),
+            auto_debug_log: auto_debug_log.as_deref(),
+        },
+    )?;
 
     if !dpi_operation_current(&state, generation) {
         return Err(crate::util::i18n_error("backend.dpi.cancelled"));
@@ -2594,7 +2318,7 @@ pub async fn dpi_start(
         cmd.stderr(std::process::Stdio::piped());
     }
 
-    let mut child = cmd.spawn().map_err(|e| format!("spawn winws: {e}"))?;
+    let mut child = cmd.spawn().map_err(|e| format!("spawn winws2: {e}"))?;
     crate::vpn::prioritize_datapath_process(child.id());
     // An orphaned winws fights over the WinDivert driver with the next launch (see
     // kill_stray_winws); the job removes it before it gets a chance to outlive us.
@@ -3191,9 +2915,9 @@ fn channel_bundle_acceptable(incoming: &str, active: &str) -> bool {
     }
 }
 
-// Parse the engine version from the `winws --version` output (a banner like
-// "github version 72.12 (...)" — printed by winws itself). We look for a token with digits
-// after the word "version".
+// Parse the engine version from the `winws2 --version` output (a banner like
+// "github version v1.0.8 (...) lua_compat_ver 6" — printed by winws2 itself). We look
+// for a token with digits after the first word "version".
 fn parse_engine_version(out: &str) -> Option<String> {
     for line in out.lines() {
         let low = line.to_lowercase();
@@ -3212,15 +2936,15 @@ fn parse_engine_version(out: &str) -> Option<String> {
     None
 }
 
-// The actual winws engine version on the machine: we ask winws itself (--version).
+// The actual engine version on the machine: we ask winws2 itself (--version).
 // A bounded wait of ~1.5 s + kill, so we don't hang if the binary behaves
-// unexpectedly. Windows-only (winws.exe is a Windows binary).
+// unexpectedly. Windows-only (winws2.exe is a Windows binary).
 #[cfg(target_os = "windows")]
 fn engine_version_runtime(app: &AppHandle) -> Option<String> {
     use std::io::Read;
     use std::os::windows::process::CommandExt;
-    let bin = bin_dir(app, false).ok()?; // winws.exe is identical in both directories
-    let exe = bin.join("winws.exe");
+    let bin = bin_dir(app, false).ok()?; // winws2.exe is identical in both directories
+    let exe = bin.join(ENGINE_EXE);
     if !exe.exists() {
         return None;
     }
@@ -3238,7 +2962,7 @@ fn engine_version_runtime(app: &AppHandle) -> Option<String> {
             Ok(Some(_)) => break,
             Ok(None) => {
                 if waited >= 1500 {
-                    let _ = terminate_child_bounded(&mut child, "winws --version");
+                    let _ = terminate_child_bounded(&mut child, "winws2 --version");
                     return None;
                 }
                 std::thread::sleep(Duration::from_millis(100));
@@ -3259,10 +2983,15 @@ fn engine_version_runtime(app: &AppHandle) -> Option<String> {
             let _ = se.read_to_string(&mut out);
         }
     }
-    parse_engine_version(&out).map(|v| format!("zapret {v}"))
+    parse_engine_version(&out).map(|v| engine_label(&v))
 }
 
-// Engine version: the real one from winws (--version) → bundled engine-version.txt → default.
+// "v1.0.8" → "zapret2 v1.0.8", the form engine-version.txt uses.
+fn engine_label(version: &str) -> String {
+    format!("zapret2 {version}")
+}
+
+// Engine version: the real one from winws2 (--version) → bundled engine-version.txt → default.
 fn engine_version(app: &AppHandle) -> String {
     #[cfg(target_os = "windows")]
     {
@@ -3275,7 +3004,7 @@ fn engine_version(app: &AppHandle) -> String {
         .and_then(|d| std::fs::read_to_string(d.join("engine-version.txt")).ok())
         .map(|s| s.trim().to_string())
         .filter(|s| !s.is_empty())
-        .unwrap_or_else(|| "winws (zapret)".into())
+        .unwrap_or_else(|| "winws2 (zapret2)".into())
 }
 
 /// Three versions for the "Updates" card: app / engine / strategy set.
@@ -3288,6 +3017,23 @@ pub fn dpi_versions(app: AppHandle) -> Result<serde_json::Value, String> {
         "app": app.package_info().version.to_string(),
         "engine": engine_version(&app),
         "strategies": strat,
+    }))
+}
+
+/// The YouTube video modes of the active strategy set, for the mode card:
+/// `{ default, modes: [id…] }`. "disabled" is always available and isn't listed.
+#[tauri::command]
+pub fn dpi_youtube_modes(app: AppHandle) -> Result<serde_json::Value, String> {
+    let active = load_strategies(&app)?;
+    let modes: Vec<&str> = active
+        .youtube_ws
+        .modes
+        .iter()
+        .map(|mode| mode.id.as_str())
+        .collect();
+    Ok(serde_json::json!({
+        "default": active.youtube_ws.default,
+        "modes": modes,
     }))
 }
 
@@ -3498,8 +3244,7 @@ fn decode_channel_public_key(key_b64: &str) -> Result<minisign_verify::PublicKey
     minisign_verify::PublicKey::from_base64(key_line).map_err(|e| format!("pubkey decode: {e}"))
 }
 
-// Verify the bundle's minisign signature. The dedicated key is tried first, the legacy OTA
-// key only for a safe transition from the old published channel.
+// Verify the bundle's minisign signature with the dedicated channel key.
 // sig_b64 — contents of the .sig asset (base64 of the minisign signature, tauri format).
 fn verify_channel(data: &[u8], sig_b64: &str) -> Result<(), String> {
     use base64::Engine;
@@ -3511,45 +3256,24 @@ fn verify_channel(data: &[u8], sig_b64: &str) -> Result<(), String> {
         .map_err(|e| format!("sig b64: {e}"))?;
     let sig_text = String::from_utf8(sig_raw).map_err(|e| format!("sig utf8: {e}"))?;
     let sig = Signature::decode(&sig_text).map_err(|e| format!("sig decode: {e}"))?;
-    let mut key_errors = Vec::new();
-    let mut usable_keys = 0usize;
-    for key_b64 in [CHANNEL_DEDICATED_PUBKEY_B64, CHANNEL_LEGACY_PUBKEY_B64] {
-        let pk = match decode_channel_public_key(key_b64) {
-            Ok(pk) => pk,
-            Err(error) => {
-                key_errors.push(error);
-                continue;
-            }
-        };
-        usable_keys += 1;
-        if pk.verify(data, &sig, true).is_ok() {
-            return Ok(());
-        }
-    }
-    if usable_keys == 0 {
-        return Err(format!(
-            "DPI channel keys are corrupted: {}",
-            key_errors.join("; ")
-        ));
-    }
-    Err(crate::util::i18n_error("backend.dpi.badSignature"))
+    let pk = decode_channel_public_key(CHANNEL_DEDICATED_PUBKEY_B64)
+        .map_err(|error| format!("DPI channel key is corrupted: {error}"))?;
+    pk.verify(data, &sig, true)
+        .map_err(|_| crate::util::i18n_error("backend.dpi.badSignature"))
 }
 
-// Which .bin files strategies.json uses (the %BIN%xxx.bin placeholder in args).
-fn referenced_bins(strategies: &[Strategy]) -> std::collections::HashSet<String> {
-    let mut need = std::collections::HashSet::new();
-    for st in strategies {
-        for a in &st.args {
-            if let Some(p) = a.find("%BIN%") {
-                let tail = &a[p + "%BIN%".len()..];
-                let name: String = tail.chars().take_while(|c| !c.is_whitespace()).collect();
-                if name.ends_with(".bin") {
-                    need.insert(name);
-                }
-            }
-        }
-    }
-    need
+// Which .bin files a set uses: the %BIN%xxx.bin placeholder in the strategies and
+// in every YouTube video mode (any mode may be picked at launch).
+fn referenced_bins(
+    strategies: &[Strategy],
+    youtube_ws: &YoutubeWs,
+) -> std::collections::BTreeSet<String> {
+    winws2::referenced_bins(
+        strategies
+            .iter()
+            .flat_map(|strategy| strategy.args.iter())
+            .chain(youtube_ws.all_args()),
+    )
 }
 
 fn service_entry(name: &str) -> PathBuf {
@@ -3840,7 +3564,7 @@ fn cleanup_channel_generations(
 /// Sync the strategy channel: download the signed bundle, verify the signature
 /// BEFORE unpacking, validate it (strategies.json parses, all .bin are present) and
 /// assemble a full generation in app_data. The only commit point is the atomic
-/// replacement of channel-current after the directory is finalized. The engine is NOT touched.
+/// replacement of channel-v2-current after the directory is finalized. The engine is NOT touched.
 #[tauri::command]
 pub async fn dpi_sync_channel(
     app: AppHandle,
@@ -3882,15 +3606,12 @@ pub async fn dpi_sync_channel(
         let mut fake_selection = load_fake_selection(&app);
         let active_version = load_strategies_from(&dpi_data)?.version;
 
-        // Strategies and version come only from the signed bundle (the signature
-        // is rechecked: staging lives in a user directory), not from
-        // the unpacked copies next to it.
-        let signed = read_signed_bundle_entries(
-            &staging,
-            &[Path::new("strategies.json"), Path::new("version.txt")],
-        )?;
-        let strat_raw = &signed[0];
-        let strategies = parse_checked_strategies(strat_raw)?;
+        // Strategies, YouTube modes, blob table and version come only from the
+        // signed bundle (the signature is rechecked: staging lives in a user
+        // directory), not from the unpacked copies next to it.
+        let relatives: Vec<&Path> = CHANNEL_DATA_FILES.iter().map(Path::new).collect();
+        let signed = read_signed_bundle_entries(&staging, &relatives)?;
+        let set = parse_strategy_set(&signed[0], &signed[1], &signed[2], &signed[3])?;
         // The bundle must be self-contained: we can't accept a new strategy
         // that only happens to work while an old payload sits in bin-data.
         let staged_bin = staging.join("bin");
@@ -3933,13 +3654,13 @@ pub async fn dpi_sync_channel(
         if payloads.is_empty() || payloads.len() > 256 {
             return Err(format!("invalid channel .bin count: {}", payloads.len()));
         }
-        for name in referenced_bins(&strategies) {
+        for name in referenced_bins(&set.strategies, &set.youtube_ws) {
             if !incoming.contains(&name) {
                 return Err(format!("the bundle has no .bin: {name}"));
             }
         }
 
-        let ver = signed[1].trim().to_string();
+        let ver = set.version.clone();
         if !valid_channel_version(&ver) {
             return Err("invalid DPI channel version".into());
         }
@@ -4039,11 +3760,14 @@ pub async fn dpi_sync_channel(
                 let base = with_list_additions(&base, &NINETY_IPSET_ADDITIONS).unwrap_or(base);
                 write_replace(&lists.join(IPSET_BASE_FILE), &base, "channel ipset base")?;
             }
-            // A copy for diagnostics and generation integrity checks; strategies
-            // are still read only from bundle.zip.
+            // Copies for diagnostics and generation integrity checks; the set
+            // is still read only from bundle.zip.
+            for (name, raw) in CHANNEL_DATA_FILES.iter().zip(&signed).skip(2) {
+                write_replace(&pending.join(name), raw, &format!("channel {name}"))?;
+            }
             write_replace(
-                &pending.join("strategies.json"),
-                strat_raw,
+                &pending.join(CHANNEL_DATA_FILES[0]),
+                &signed[0],
                 "channel strategies",
             )?;
             // The signed bundle goes into the generation in full: service files are later
@@ -4842,6 +4566,7 @@ fn video_status(video_ok: Option<bool>) -> &'static str {
 /// IMPORTANT: pointless in TUN — there the probe goes into the tunnel bypassing winws, and the frontend
 /// doesn't allow such a run. In proxy/systemProxy the probe bypasses the system proxy
 /// (probe_client), so it measures the real channel. Requires elevation.
+#[allow(clippy::too_many_arguments)] // Tauri IPC: named fields form the wire contract.
 #[tauri::command]
 pub async fn dpi_autotest(
     app: AppHandle,
@@ -4850,6 +4575,7 @@ pub async fn dpi_autotest(
     monkey: bool,
     logs_disabled: Option<bool>,
     current: Option<String>,
+    youtube_ws: Option<String>,
 ) -> Result<serde_json::Value, String> {
     let logs_disabled = logs_disabled.unwrap_or(false);
     let generation = begin_dpi_operation(&state, "autotest")?;
@@ -4876,13 +4602,13 @@ pub async fn dpi_autotest(
     // The data mutex is held only while preparing files. Running the strategies takes
     // minutes, and under the shared lock it froze the whole DPI section together with
     // dpi_set_active_vpn_endpoint — which the VPN autostart waits for.
-    let (strategies, bin, exe, bindata_s, lists, lists_s) = {
+    let (strategies, argvs, bin, exe) = {
         let _data = state.data.lock().await;
         // EXP is available for manual selection, but an experimental profile must not
         // automatically become the autotest recommendation.
         let active = load_strategies(&app)?;
         let bin = bin_dir(&app, monkey)?;
-        let exe = bin.join("winws.exe");
+        let exe = bin.join(ENGINE_EXE);
         if !exe.exists() {
             return Err(crate::util::i18n_error_with(
                 "backend.dpi.winwsMissing",
@@ -4895,16 +4621,36 @@ pub async fn dpi_autotest(
         // apply desync to a single request and all strategies would look the same.
         write_ipset_mode(&app, &lists, "any")?;
         let bindata = ensure_bindata(&app, &active)?;
-        let bindata_s = strip_verbatim(&bindata.to_string_lossy());
-        let lists_s = strip_verbatim(&lists.to_string_lossy());
-        let strategies: Vec<Strategy> = active
-            .strategies
-            .into_iter()
-            .filter(|strategy| !strategy.experimental)
-            .collect();
-        (strategies, bin, exe, bindata_s, lists, lists_s)
+        // Exactly the argv dpi_start will build for the same choices: otherwise the
+        // autotest checks something other than what will be launched later (the node
+        // exclusion changes profile matching, the YouTube mode adds a profile). Game
+        // filter off: the test targets are sites, not games.
+        let setup = LaunchSetup {
+            game_filter: "off",
+            ipset: "any",
+            youtube_ws: youtube_ws.as_deref(),
+            auto_debug_log: None,
+        };
+        let mut strategies: Vec<Strategy> = Vec::new();
+        let mut argvs: Vec<Result<Vec<String>, String>> = Vec::new();
+        for strategy in &active.strategies {
+            if strategy.experimental {
+                continue;
+            }
+            // The same allowlist as dpi_start, right before substitution.
+            let argv = validate_strategy_args(&strategy.args)
+                .and_then(|()| build_argv(&app, &active, &strategy.args, &bindata, &lists, &setup));
+            argvs.push(argv);
+            strategies.push(Strategy {
+                id: strategy.id.clone(),
+                name: strategy.name.clone(),
+                desc: String::new(),
+                experimental: false,
+                args: Vec::new(),
+            });
+        }
+        (strategies, argvs, bin, exe)
     };
-    let exclusion = active_vpn_exclusion_args(&lists);
     // winws output for the run. Without it a strategy failure is indistinguishable from the
     // engine not coming up at all: in the report both looked like "didn't
     // pass", and there was nothing to diagnose with.
@@ -4953,23 +4699,17 @@ pub async fn dpi_autotest(
                 stage: "screen",
             },
         );
-        // The same allowlist as dpi_start, right before substitution.
-        if let Err(error) = validate_strategy_args(&strat.args) {
-            if let Some(writer) = log_writer.as_ref() {
-                writer
-                    .lock_recover()
-                    .append(format!("skip {}: {error}\n", strat.name).as_bytes());
+        let args = match &argvs[idx] {
+            Ok(args) => args.clone(),
+            Err(error) => {
+                if let Some(writer) = log_writer.as_ref() {
+                    writer
+                        .lock_recover()
+                        .append(format!("skip {}: {error}\n", strat.name).as_bytes());
+                }
+                continue;
             }
-            continue;
-        }
-        let args: Vec<String> = strat
-            .args
-            .iter()
-            .map(|a| subst(a, &bindata_s, &lists_s, "12", "12"))
-            .collect();
-        // Exactly the same argv that dpi_start will build: otherwise autotest checks something other
-        // than what will be launched later (the node exclusion changes profile matching).
-        let args = spread_exclusion_across_sections(args, &exclusion);
+        };
         let alive = autotest_start_engine(
             &state,
             generation,
@@ -5327,280 +5067,17 @@ mod tests {
         assert!(!valid_hosts_domain(&format!("{}.example", "x".repeat(64))));
     }
 
-    #[test]
-    fn strip_verbatim_forms() {
-        assert_eq!(strip_verbatim(r"\\?\C:\dir\winws.exe"), r"C:\dir\winws.exe");
-        assert_eq!(strip_verbatim(r"\\?\UNC\srv\share\x"), r"\\srv\share\x");
-        assert_eq!(strip_verbatim(r"C:\plain\path"), r"C:\plain\path");
-        assert_eq!(strip_verbatim("/unix/style"), "/unix/style");
-    }
-
-    #[test]
-    fn subst_replaces_placeholders() {
-        let sep = MAIN_SEPARATOR;
-        let out = subst("%BIN%tls.bin", "BIN", "LST", "12", "34");
-        assert_eq!(out, format!("BIN{sep}tls.bin"));
-        let lst = subst("%LISTS%list-general.txt", "BIN", "LST", "12", "34");
-        assert_eq!(lst, format!("LST{sep}list-general.txt"));
-        // Game filters: TCP/UDP are separate, while legacy %GameFilter% takes TCP.
-        assert_eq!(
-            subst("--wf-tcp=%GameFilterTCP%", "B", "L", "80", "443"),
-            "--wf-tcp=80"
-        );
-        assert_eq!(
-            subst("--wf-udp=%GameFilterUDP%", "B", "L", "80", "443"),
-            "--wf-udp=443"
-        );
-        assert_eq!(subst("%GameFilter%", "B", "L", "80", "443"), "80");
-    }
-
-    #[test]
-    fn active_vpn_exclusion_paths_are_joined_as_single_arguments() {
-        let lists = PathBuf::from("C:\\Ninety Data\\Данные\\lists");
-        let args = active_vpn_exclusion_args(&lists);
-        assert!(!args[0].contains("listsactive-vpn"));
-        assert!(!args[1].contains("listsactive-vpn"));
-        assert!(args[1].ends_with(&format!("lists{MAIN_SEPARATOR}active-vpn-ip.txt")));
-        assert!(args[0].contains("Ninety Data"));
-        assert!(args[0].contains("Данные"));
-    }
-
-    #[cfg(windows)]
-    #[test]
-    fn active_vpn_exclusion_paths_use_windows_separator() {
-        let args = active_vpn_exclusion_args(Path::new(r"C:\Ninety Data\dpi\lists"));
-        assert!(args[1].ends_with(r"lists\active-vpn-ip.txt"));
-    }
-
-    // Regression: the active node exclusion was appended to the end of the line and covered
-    // only the last section. VLESS goes over TCP:443 — that is, through another section,
-    // and winws desynced traffic to our own server.
-    #[test]
-    fn active_vpn_exclusion_lands_in_every_section() {
-        let exclusion = [
-            "--hostlist-exclude=D".to_string(),
-            "--ipset-exclude=I".to_string(),
-        ];
-        let args = vec![
-            "--filter-udp=443".to_string(),
-            "--hostlist=G".to_string(),
-            "--dpi-desync=fake".to_string(),
-            "--new".to_string(),
-            "--filter-tcp=443".to_string(),
-            "--hostlist-domains=discord.media".to_string(),
-            "--new".to_string(),
-            "--filter-tcp=1024-65535".to_string(),
-            "--hostlist-auto=A".to_string(),
-        ];
-        let out = spread_exclusion_across_sections(args, &exclusion);
-
-        // Three sections, each already has a hostlist → the exclusion appears in full three times.
-        assert_eq!(
-            out.iter()
-                .filter(|a| a.as_str() == "--hostlist-exclude=D")
-                .count(),
-            3
-        );
-        assert_eq!(
-            out.iter()
-                .filter(|a| a.as_str() == "--ipset-exclude=I")
-                .count(),
-            3
-        );
-
-        // And exactly BEFORE the separator, otherwise the exclusion leaks into another section.
-        for (i, a) in out.iter().enumerate() {
-            if a == "--new" {
-                assert_eq!(out[i - 2], "--hostlist-exclude=D");
-                assert_eq!(out[i - 1], "--ipset-exclude=I");
-            }
-        }
-        assert_eq!(out.last().unwrap(), "--ipset-exclude=I");
-    }
-
-    // A section without hostlists (Discord voice, Game Filter) catches traffic without
-    // a known host. A hostlist in it prevents the profile from matching at all —
-    // only the ipset exclusion goes there.
-    #[test]
-    fn active_vpn_exclusion_skips_hostlist_in_hostless_sections() {
-        let exclusion = [
-            "--hostlist-exclude=D".to_string(),
-            "--ipset-exclude=I".to_string(),
-        ];
-        let args = vec![
-            "--filter-udp=443".to_string(),
-            "--hostlist=G".to_string(),
-            "--new".to_string(),
-            "--filter-udp=50000-50100".to_string(),
-            "--filter-l7=discord,stun".to_string(),
-            "--new".to_string(),
-            "--filter-udp=12".to_string(),
-            "--dpi-desync-any-protocol=1".to_string(),
-        ];
-        let out = spread_exclusion_across_sections(args, &exclusion);
-
-        assert_eq!(
-            out,
-            vec![
-                "--filter-udp=443",
-                "--hostlist=G",
-                "--hostlist-exclude=D",
-                "--ipset-exclude=I",
-                "--new",
-                "--filter-udp=50000-50100",
-                "--filter-l7=discord,stun",
-                "--ipset-exclude=I",
-                "--new",
-                "--filter-udp=12",
-                "--dpi-desync-any-protocol=1",
-                "--ipset-exclude=I",
-            ]
-        );
-    }
-
-    // The game filter must work in any IPset mode. The Game Filter sections
-    // go to their own empty ipset-game.txt, the rest stay on the shared
-    // ipset-all.txt, which is controlled by the IPset switch.
-    #[test]
-    fn game_sections_get_their_own_ipset() {
-        let lists = Path::new("L");
-        let all = format!("--ipset={}", lists.join("ipset-all.txt").to_string_lossy());
-        let game = format!("--ipset={}", lists.join("ipset-game.txt").to_string_lossy());
-        let args = vec![
-            "--filter-tcp=80,443".to_string(),
-            all.clone(),
-            "--new".to_string(),
-            "--filter-tcp=1024-65535".to_string(),
-            all.clone(),
-            "--new".to_string(),
-            "--filter-udp=1024-65535".to_string(),
-            all.clone(),
-            "--dpi-desync-any-protocol=1".to_string(),
-        ];
-
-        let out = ungate_game_ipset(args, lists, "1024-65535", "1024-65535");
-
-        assert_eq!(
-            out,
-            vec![
-                "--filter-tcp=80,443".to_string(),
-                all.clone(),
-                "--new".to_string(),
-                "--filter-tcp=1024-65535".to_string(),
-                game.clone(),
-                "--new".to_string(),
-                "--filter-udp=1024-65535".to_string(),
-                game,
-                "--dpi-desync-any-protocol=1".to_string(),
-            ]
-        );
-    }
-
-    // Lifting the gate must not affect exclusions: the active VPN node is protected
-    // via --ipset-exclude, and replacing the main ipset doesn't touch it.
-    #[test]
-    fn game_ipset_ungate_keeps_exclusions() {
-        let lists = Path::new("L");
-        let all = format!("--ipset={}", lists.join("ipset-all.txt").to_string_lossy());
-        let game = format!("--ipset={}", lists.join("ipset-game.txt").to_string_lossy());
-        let args = vec![
-            "--filter-udp=1024-65535".to_string(),
-            all,
-            "--ipset-exclude=EXCL".to_string(),
-        ];
-
-        let out = ungate_game_ipset(args, lists, "1024-65535", "1024-65535");
-
-        assert_eq!(
-            out,
-            vec![
-                "--filter-udp=1024-65535".to_string(),
-                game,
-                "--ipset-exclude=EXCL".to_string(),
-            ]
-        );
-    }
-
     // A strategy channel update recreates the list directory: everything accumulated
     // locally is carried over by explicit enumeration. The autolist is accumulated data too.
     #[test]
     fn auto_hostlist_survives_a_channel_update() {
         assert!(LOCAL_LIST_FILES.contains(&AUTO_HOSTLIST_FILE));
         assert!(!CHANNEL_LIST_FILES.contains(&AUTO_HOSTLIST_FILE));
+        // The zapret1 channel migration carries the learned autolist over as well.
+        assert!(LEGACY_USER_FILES.contains(&AUTO_HOSTLIST_FILE));
     }
 
-    // The "Blocked only" mode removes the IP gate from a section and attaches the autolist
-    // together with the detection thresholds.
-    #[test]
-    fn auto_mode_swaps_ipset_for_autohostlist() {
-        let lists = Path::new("L");
-        let all = format!("--ipset={}", lists.join("ipset-all.txt").to_string_lossy());
-        let args = vec![
-            "--filter-tcp=80,443,8443".to_string(),
-            all,
-            "--dpi-desync=fake".to_string(),
-        ];
-
-        let out = gate_by_autohostlist(args, lists);
-
-        assert_eq!(
-            out,
-            vec![
-                "--filter-tcp=80,443,8443".to_string(),
-                format!(
-                    "--hostlist-auto={}",
-                    lists.join(AUTO_HOSTLIST_FILE).to_string_lossy()
-                ),
-                "--hostlist-auto-fail-threshold=3".to_string(),
-                "--hostlist-auto-retrans-threshold=3".to_string(),
-                "--dpi-desync=fake".to_string(),
-            ]
-        );
-    }
-
-    // Game sections have no host by definition: the autolist has nothing to decide there,
-    // and a profile with it would always win. The IP gate stays as it was.
-    #[test]
-    fn auto_mode_keeps_any_protocol_sections_on_ipset() {
-        let lists = Path::new("L");
-        let all = format!("--ipset={}", lists.join("ipset-all.txt").to_string_lossy());
-        let args = vec![
-            "--filter-tcp=80,443".to_string(),
-            all.clone(),
-            "--new".to_string(),
-            "--filter-tcp=1024-65535".to_string(),
-            all.clone(),
-            "--dpi-desync-any-protocol=1".to_string(),
-        ];
-
-        let out = gate_by_autohostlist(args, lists);
-
-        assert_eq!(out[out.len() - 2], all);
-        assert!(!out[..out.len() - 2].contains(&all));
-        assert!(out.iter().any(|a| a.starts_with("--hostlist-auto=")));
-    }
-
-    // The autolist is a regular hostlist collection, so the active VPN node
-    // must be in this section's exclusions: without this the bypass would hook
-    // our own VLESS as soon as the node's domain once looked blocked.
-    #[test]
-    fn auto_mode_section_still_gets_vpn_exclusion() {
-        let lists = Path::new("L");
-        let all = format!("--ipset={}", lists.join("ipset-all.txt").to_string_lossy());
-        let args = vec!["--filter-tcp=80,443".to_string(), all];
-
-        let out = spread_exclusion_across_sections(
-            gate_by_autohostlist(args, lists),
-            &active_vpn_exclusion_args(lists),
-        );
-
-        assert!(out.iter().any(|a| a.starts_with("--hostlist-auto=")));
-        assert!(out
-            .iter()
-            .any(|a| a.contains("--hostlist-exclude=") && a.contains("active-vpn-domain.txt")));
-    }
-
-    // winws maintains the file, appending to the end: we show the user the newest first,
+    // winws2 maintains the file, appending to the end: we show the user the newest first,
     // without duplicates and comments.
     #[test]
     fn auto_domains_are_newest_first_without_dupes() {
@@ -5615,69 +5092,106 @@ mod tests {
         );
     }
 
-    // The --hostlist-auto-* pair doesn't create a hostlist collection and must not
-    // count as a sign of a section with a known host.
-    #[test]
-    fn hostlist_arg_detection_ignores_auto_tuning_flags() {
-        assert!(is_hostlist_arg("--hostlist=x"));
-        assert!(is_hostlist_arg("--hostlist-exclude=x"));
-        assert!(is_hostlist_arg("--hostlist-domains=a,b"));
-        assert!(is_hostlist_arg("--hostlist-exclude-domains=a,b"));
-        assert!(is_hostlist_arg("--hostlist-auto=x"));
-        assert!(!is_hostlist_arg("--hostlist-auto-fail-threshold=3"));
-        assert!(!is_hostlist_arg("--hostlist-auto-retrans-threshold=3"));
-        assert!(!is_hostlist_arg("--filter-l7=discord,stun"));
-    }
-
-    // A strategy without --new is one section, the exclusion appears exactly once.
-    #[test]
-    fn active_vpn_exclusion_single_section_is_not_duplicated() {
-        let exclusion = [
-            "--hostlist-exclude=D".to_string(),
-            "--ipset-exclude=I".to_string(),
-        ];
-        let out = spread_exclusion_across_sections(
-            vec!["--filter-tcp=443".to_string(), "--hostlist=G".to_string()],
-            &exclusion,
-        );
-        assert_eq!(
-            out,
-            vec![
-                "--filter-tcp=443",
-                "--hostlist=G",
-                "--hostlist-exclude=D",
-                "--ipset-exclude=I"
-            ]
-        );
-    }
-
     #[test]
     fn referenced_bins_collects_only_bin_placeholders() {
+        let strategy = |id: &str, args: &[&str]| Strategy {
+            id: id.into(),
+            name: String::new(),
+            desc: String::new(),
+            experimental: false,
+            args: args.iter().map(|arg| arg.to_string()).collect(),
+        };
         let strat = vec![
-            Strategy {
-                id: "a".into(),
-                name: String::new(),
-                desc: String::new(),
-                experimental: false,
-                args: vec![
-                    "--fake-tls=%BIN%tls_clienthello_www_google_com.bin".into(),
-                    "--dpi-desync-fake-quic=%BIN%quic_initial_www_google_com.bin".into(),
-                    "--filter-tcp=443".into(),
+            strategy(
+                "a",
+                &[
+                    "--blob=tls_google:@%BIN%tls_clienthello_www_google_com.bin",
+                    "--blob=quic_google:@%BIN%quic_initial_www_google_com.bin",
+                    "--blob=zero:0x00000000",
+                    "--filter-tcp=443",
                 ],
-            },
-            Strategy {
-                id: "b".into(),
-                name: String::new(),
-                desc: String::new(),
-                experimental: false,
-                // %LISTS% and a bare %BIN% without .bin must not get into the set.
-                args: vec!["%LISTS%list-general.txt".into(), "%BIN%".into()],
-            },
+            ),
+            // %LISTS% and a bare %BIN% without .bin must not get into the set.
+            strategy("b", &["%LISTS%list-general.txt", "%BIN%"]),
         ];
-        let need = referenced_bins(&strat);
+        let ws = YoutubeWs::parse(BUNDLED_YOUTUBE_WS_JSON).unwrap();
+        let need = referenced_bins(&strat, &ws);
         assert_eq!(need.len(), 2);
         assert!(need.contains("tls_clienthello_www_google_com.bin"));
         assert!(need.contains("quic_initial_www_google_com.bin"));
+    }
+
+    // Every payload the built-in set (strategies and every YouTube mode) names
+    // is shipped in dpi/bin: a missing file fails the launch, not the build.
+    #[test]
+    fn bundled_set_ships_every_payload_it_names() {
+        let set = bundled_strategy_set().unwrap();
+        let bin = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("dpi")
+            .join("bin");
+        let need = referenced_bins(&set.strategies, &set.youtube_ws);
+        assert!(!need.is_empty());
+        for name in &need {
+            assert!(bin.join(name).is_file(), "{name} is not in dpi/bin");
+        }
+        for file in set.blobs.values() {
+            assert!(
+                bin.join(file).is_file(),
+                "blobs.json names a missing {file}"
+            );
+        }
+    }
+
+    // An update from a zapret1 Ninety: the old channel's user lists, autolist and
+    // UDP fake choice move into the app-data set, the old channel is removed.
+    #[test]
+    fn legacy_channel_is_migrated_once() {
+        let root = test_root("legacy-channel");
+        let generation = root
+            .join(LEGACY_CHANNEL_GENERATIONS_DIR)
+            .join("gen-100-1-0");
+        std::fs::create_dir_all(generation.join("lists")).unwrap();
+        std::fs::write(
+            generation.join("lists").join("list-general-user.txt"),
+            "mine.example\n",
+        )
+        .unwrap();
+        std::fs::write(
+            generation.join("lists").join(AUTO_HOSTLIST_FILE),
+            "learned.example\n",
+        )
+        .unwrap();
+        // A channel file is not the user's and stays behind.
+        std::fs::write(
+            generation.join("lists").join("list-general.txt"),
+            "old.example\n",
+        )
+        .unwrap();
+        std::fs::write(generation.join("fake-selection.json"), "{}\n").unwrap();
+        std::fs::write(root.join(LEGACY_CHANNEL_POINTER_FILE), "gen-100-1-0\n").unwrap();
+
+        migrate_legacy_channel(&root);
+
+        let read = |path: PathBuf| std::fs::read_to_string(path).unwrap();
+        assert_eq!(
+            read(root.join("lists").join("list-general-user.txt")),
+            "mine.example\n"
+        );
+        assert_eq!(
+            read(root.join("lists").join(AUTO_HOSTLIST_FILE)),
+            "learned.example\n"
+        );
+        assert!(!root.join("lists").join("list-general.txt").exists());
+        assert_eq!(read(root.join("fake-selection.json")), "{}\n");
+        assert!(!root.join(LEGACY_CHANNEL_POINTER_FILE).exists());
+        assert!(!root.join(LEGACY_CHANNEL_GENERATIONS_DIR).exists());
+        // Nothing to do the second time.
+        migrate_legacy_channel(&root);
+        assert_eq!(
+            read(root.join("lists").join("list-general-user.txt")),
+            "mine.example\n"
+        );
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]
@@ -5703,9 +5217,8 @@ mod tests {
     }
 
     #[test]
-    fn embedded_channel_public_keys_decode_after_exactly_one_base64_layer() {
+    fn embedded_channel_public_key_decodes_after_exactly_one_base64_layer() {
         assert!(decode_channel_public_key(CHANNEL_DEDICATED_PUBKEY_B64).is_ok());
-        assert!(decode_channel_public_key(CHANNEL_LEGACY_PUBKEY_B64).is_ok());
     }
 
     fn create_test_channel_generation(dpi_data: &Path, name: &str, version: &str) -> PathBuf {
@@ -5713,8 +5226,14 @@ mod tests {
         std::fs::create_dir_all(generation.join("lists")).unwrap();
         std::fs::create_dir_all(generation.join("bin-data")).unwrap();
         std::fs::create_dir_all(generation.join("service")).unwrap();
-        std::fs::write(generation.join("strategies.json"), b"[]\n").unwrap();
-        std::fs::write(generation.join("version.txt"), format!("{version}\n")).unwrap();
+        for file in CHANNEL_DATA_FILES {
+            let body = match file {
+                "version.txt" => format!("{version}\n"),
+                "strategies.json" => "[]\n".to_string(),
+                _ => "{}\n".to_string(),
+            };
+            std::fs::write(generation.join(file), body).unwrap();
+        }
         for file in CHANNEL_LIST_FILES {
             std::fs::write(generation.join("lists").join(file), b"data\n").unwrap();
         }
@@ -5908,17 +5427,20 @@ mod tests {
     }
 
     #[test]
-    fn dry_run_changes_the_filter_so_a_running_engine_does_not_block_it() {
+    fn dry_run_is_not_blocked_by_a_running_engine() {
         let argv = dry_run_argv(vec![
-            "--wf-tcp=80,443".to_string(),
+            "--wf-tcp-out=80,443".to_string(),
             "--filter-tcp=443".to_string(),
         ]);
         assert_eq!(
             argv,
-            vec!["--dry-run", "--wf-tcp=80,443,1", "--filter-tcp=443"]
+            vec![
+                "--dry-run",
+                "--wf-dup-check=0",
+                "--wf-tcp-out=80,443",
+                "--filter-tcp=443"
+            ]
         );
-        let argv = dry_run_argv(vec!["--wf-udp=443".to_string()]);
-        assert_eq!(argv, vec!["--dry-run", "--wf-tcp=1", "--wf-udp=443"]);
     }
 
     #[test]
@@ -5969,6 +5491,11 @@ mod tests {
         assert_eq!(
             parse_engine_version("winws VERSION v70"),
             Some("v70".into())
+        );
+        // The winws2 banner.
+        assert_eq!(
+            parse_engine_version("winws2: github version v1.0.8 (2026-11-30) lua_compat_ver 6"),
+            Some("v1.0.8".into())
         );
         assert_eq!(parse_engine_version("no digits here"), None);
         assert_eq!(parse_engine_version(""), None);
@@ -6362,96 +5889,26 @@ mod tests {
         let raw: Vec<Strategy> =
             serde_json::from_str(include_str!("../dpi/strategies.json")).unwrap();
         assert!(!raw.is_empty());
-        let mut checked = 0usize;
         for strategy in &raw {
-            for arg in &strategy.args {
-                assert!(
-                    validate_strategy_arg(arg).is_ok(),
-                    "{}: аргумент отвергнут: {arg}",
-                    strategy.id
-                );
-                checked += 1;
+            if let Err(error) = validate_strategy_args(&strategy.args) {
+                panic!("{}: {error}", strategy.id);
             }
         }
-        assert!(checked > raw.len());
         assert_eq!(
             parse_checked_strategies(BUNDLED_STRATEGIES_JSON)
                 .unwrap()
                 .len(),
             raw.len()
         );
-    }
-
-    #[test]
-    fn allowlist_keeps_the_strategy_grammar() {
-        for arg in [
-            "--new",
-            "--filter-tcp=%GameFilterTCP%",
-            "--filter-udp=19294-19344,50000-50100",
-            "--wf-udp=443,19294-19344,50000-50100,%GameFilterUDP%",
-            "--dpi-desync-fake-tls=!",
-            "--dpi-desync-fake-tls=0x00000000",
-            "--dpi-desync-fake-tls=%BIN%tls_clienthello_www_google_com.bin",
-            "--dpi-desync-fake-quic=%BIN%quic_initial_4pda.to.bin",
-            "--dpi-desync-hostfakesplit-mod=host=www.google.com,altorder=1",
-            "--dpi-desync-hostfakesplit-mod=host=www.google.com",
-            "--dpi-desync-fake-tls-mod=rnd,dupsid,sni=www.google.com",
-            "--dpi-desync-split-pos=2,sniext+1",
-            "--dpi-desync-split-pos=1,midsld",
-            "--dpi-desync-cutoff=n2",
-            "--hostlist=%LISTS%list-general.txt",
-            "--ipset-exclude=%LISTS%ipset-exclude-user.txt",
-            "--hostlist-domains=discord.media,dis.gd",
-        ] {
-            assert!(validate_strategy_arg(arg).is_ok(), "{arg}");
-        }
-    }
-
-    #[test]
-    fn allowlist_rejects_forged_arguments() {
-        for arg in [
-            r"--debug=@C:\x",
-            "--debug",
-            r"--pidfile=C:\x",
-            r"--hostlist=..\..\x",
-            r"--hostlist=C:\x",
-            r"--hostlist=%LISTS%..\x",
-            "--hostlist=@%LISTS%list-general.txt",
-            "--hostlist=%LISTS%list-auto.txt",
-            "--hostlist-auto=%LISTS%list-auto.txt",
-            r"--hostlist-auto-debug=C:\x",
-            "--hostlist-auto-fail-threshold=3",
-            r"--dpi-desync-fake-quic=%BIN%..\x.bin",
-            "--dpi-desync-fake-quic=%BIN%..bin",
-            "--dpi-desync-fake-quic=@%BIN%x.bin",
-            r"--dpi-desync-fake-tls=C:\x.bin",
-            "--dpi-desync-fake-tls=%BIN%x.txt",
-            "--ipset=%LISTS%ipset-all.txt\n--debug",
-            "--new=1",
-            "--filter-tcp=0",
-            "--filter-tcp=80-70",
-            "--wf-tcp=%GameFilterUDP%",
-            "--dpi-desync-cutoff=n0",
-            "--dpi-desync-repeats=0",
-            "--dpi-desync-fake-tls-mod=rnd,dupsid,sni=../x",
-            "--dpi-desync-hostfakesplit-mod=host=x.com,altorder=1,altorder=1",
-            "--hostlist-domains=a.com,../b",
-            "",
-        ] {
-            assert!(validate_strategy_arg(arg).is_err(), "{arg:?}");
-        }
-        assert!(
-            validate_strategy_arg(&format!("--dpi-desync-fake-tls=0x{}", "0".repeat(5000)))
-                .is_err()
-        );
+        assert!(bundled_strategy_set().is_ok());
     }
 
     // A strategy with a forbidden argument is dropped entirely, the rest live on.
     #[test]
     fn tampered_strategy_is_dropped_whole() {
         let raw = r#"[
-            {"id":"good","name":"G","args":["--filter-tcp=443","--dpi-desync=fake"]},
-            {"id":"bad","name":"B","args":["--filter-tcp=443","--debug=@C:\\x"]}
+            {"id":"good","name":"G","args":["--filter-tcp=443","--lua-desync=multisplit:pos=1"]},
+            {"id":"bad","name":"B","args":["--filter-tcp=443","--lua-desync=luaexec:code=x"]}
         ]"#;
         let checked = parse_checked_strategies(raw).unwrap();
         assert_eq!(checked.len(), 1);

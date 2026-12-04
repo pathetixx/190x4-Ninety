@@ -390,7 +390,7 @@ async function changeMode(requested, { auto = false, reconnect = true } = {}) {
   if (requested === "tun") {
     const ok = await ensureElevatedForTun();
     if (!ok) return false;
-    // Before writing the mode and reconnecting, the winws stop must be confirmed. Otherwise
+    // Before writing the mode and reconnecting, the winws2 stop must be confirmed. Otherwise
     // TUN would come up on top of still active packet interception.
     if (!(await prepareDpiVpnMode(requested))) return false;
   }
@@ -493,7 +493,7 @@ async function ensureElevatedForTun({ connect = vpnSessionActive() } = {}) {
   }
 }
 
-// DPI bypass: winws loads the WinDivert kernel driver → admin rights are needed. The same
+// DPI bypass: winws2 loads the WinDivert kernel driver → admin rights are needed. The same
 // scheme as for TUN, but without a mode change: already elevated → continue; otherwise
 // a restart with UAC (the current process will die, we return false).
 async function ensureElevatedForDpi() {
@@ -792,9 +792,9 @@ mountDpiView({ onToast: toast, switchView, ensureElevated: ensureElevatedForDpi 
 
 // The addresses of all servers of the active source — for excluding them from the DPI bypass.
 // The Balancer pings every node of the subscription, and when only one was excluded (previously —
-// nodes[0] before connecting) the checks of the others went through winws desync: "Auto"
+// nodes[0] before connecting) the checks of the others went through winws2 desync: "Auto"
 // couldn't leave a dead node. IP or name is parsed by dpi-view; name resolution
-// is there too, and only while winws is running.
+// is there too, and only while winws2 is running.
 function vpnNodeAddresses() {
   // The VPN is off — there's nothing to exclude: we don't resolve the saved source's names
   // and don't take its addresses out of the bypass for regular traffic.
@@ -805,7 +805,7 @@ function vpnNodeAddresses() {
   const push = (value) => {
     const text = String(value ?? "").trim();
     if (!text) return;
-    // Local addresses (bridges, 127.0.0.1/0.0.0.0 placeholders) aren't needed by winws.
+    // Local addresses (bridges, 127.0.0.1/0.0.0.0 placeholders) aren't needed by winws2.
     const host = text.replace(/^\[([^\]]+)\](?::\d+)?$/, "$1").replace(/^([^:]+):\d+$/, "$1").toLowerCase();
     if (host === "localhost" || host === "::1" || host === "::" || host === "0.0.0.0" || host.startsWith("127.")) return;
     out.push(text);
@@ -931,7 +931,7 @@ if (settingsRoot) {
         }
         syncHealthWatchdogForState();
         // setDpiVpnMode can reevaluate the same TUN mode: when strict is turned off
-        // it restores split Discord/winws according to the saved option.
+        // it restores split Discord/winws2 according to the saved option.
         if (!(await setDpiVpnMode(getMode(), { reevaluate: true }))) return;
         if ((state === "connected" || state === "connecting") && !restoredPreviousMode) {
           scheduleAutoReconnect();
@@ -1010,7 +1010,7 @@ if (settingsRoot) {
         return;
       }
       if (path === "route.tunSplitDiscord" && getMode() === "tun") {
-        // Turning split off must confirm the winws stop before the reconnect;
+        // Turning split off must confirm the winws2 stop before the reconnect;
         // turning it on must bring it back only after a successful start.
         if (!(await setDpiVpnMode(getMode(), { reevaluate: true }))) return;
       }
@@ -3753,9 +3753,9 @@ async function connectNetwork({ epoch = networkIntentEpoch, operationToken = nul
       outboundNodes = builtOutboundNodes;
       endpointNodes = builtEndpointNodes;
       const configJson = JSON.stringify(config);
-      // The active node's server goes into winws exclude BEFORE the core starts. Previously
+      // The active node's server goes into winws2 exclude BEFORE the core starts. Previously
       // the exclusion was set only upon connected, i.e. after
-      // the first TLS/VLESS handshake to the server: that's exactly what winws could
+      // the first TLS/VLESS handshake to the server: that's exactly what winws2 could
       // mangle, and the symptom looked like "the first connect doesn't come up".
       // We don't consider the error fatal: DPI bypass may be off altogether.
       try { await excludeVpnNode(activeNodeForDisplay()?.host); } catch {}
@@ -4426,7 +4426,7 @@ async function autostartNetworkRuntime() {
     }
     // The node exclusion survives a hard termination with the VPN connected: the files
     // live in app_data, and the cleanup hangs on the transition to idle, which didn't happen in this
-    // scenario. A stuck value changes winws profile matching, so
+    // scenario. A stuck value changes winws2 profile matching, so
     // we always remove it at startup, not only when bringing up DPI.
     if (state !== "connected") await clearVpnNodeExclusion();
     // DPI is started only after the VPN bootstrap finishes. The endpoint first

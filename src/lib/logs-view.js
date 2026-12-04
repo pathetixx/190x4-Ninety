@@ -20,7 +20,7 @@ const invoke = localizedInvoke(window.__TAURI__?.core?.invoke)
 
 const LOG_SOURCE_LABEL = {
   singbox: "SING-BOX", xray: "XRAY", naive: "NAIVE",
-  trusttunnel: "TRUSTTUNNEL", dpi: "DPI · WINWS",
+  trusttunnel: "TRUSTTUNNEL", dpi: "DPI · WINWS2",
 };
 
 let logsView, logsPath, logsSize, logsAuto, logsRefreshBtn, logsCopyBtn,

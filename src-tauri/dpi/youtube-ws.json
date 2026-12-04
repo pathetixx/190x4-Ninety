@@ -1,0 +1,49 @@
+{
+ "default": "ws-disorder",
+ "options": [
+  "--wf-tcp-empty=1",
+  "--ipcache-hostname=1",
+  "--lua-init=@%LUA%wssize-compensate.lua",
+  "--lua-init=@%LUA%wssize-retry.lua"
+ ],
+ "profile": [
+  "--name=GooglevideoWS",
+  "--filter-tcp=443",
+  "--hostlist-domains=googlevideo.com",
+  "--payload=all",
+  "--in-range=-s1",
+  "--lua-desync=wssize_first_retry",
+  "--lua-desync=wssize_compensate",
+  "--in-range=x",
+  "--lua-desync=wssize:wsize=1:scale=1",
+  "--payload=tls_client_hello",
+  "%YoutubeWSActions%",
+  "--new"
+ ],
+ "modes": [
+  {
+   "id": "ws-fake",
+   "actions": [
+    "--lua-desync=fake:blob=gz:tcp_seq=-10000:tcp_ack=-66000:ip_id=zero:repeats=5",
+    "--lua-desync=multidisorder:pos=1,midsld:ip_id=zero"
+   ],
+   "extra": [
+    "--blob=gz:0x00000000"
+   ]
+  },
+  {
+   "id": "ws-disorder",
+   "actions": [
+    "--lua-desync=multidisorder:pos=1,midsld-1:ip_id=zero"
+   ],
+   "extra": []
+  },
+  {
+   "id": "ws-disorder2",
+   "actions": [
+    "--lua-desync=multidisorder:pos=1,sld+2,midsld+2,endhost-3:ip_id=zero"
+   ],
+   "extra": []
+  }
+ ]
+}

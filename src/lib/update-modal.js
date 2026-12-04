@@ -432,8 +432,8 @@ export function openUpdateModal(update, opts = {}) {
       // are needed by NSIS only at the install stage, and while we download the tunnel is alive (and
       // the download via check({proxy}) goes through it; stopping earlier = downloading
       // directly where directly doesn't download). stop_singbox removes both
-      // children; winws locks its binary AND the WinDivert kernel driver (the service isn't
-      // unloaded with the process's death) → dpi_unload_driver kills winws and
+      // children; winws2 locks its binary AND the WinDivert kernel driver (the service isn't
+      // unloaded with the process's death) → dpi_unload_driver kills winws2 and
       // removes the service; with DPI running the app is already elevated, the sc commands will go through.
       const stopEngines = async () => {
         opts.onBeforeRuntimeStop?.();

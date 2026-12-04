@@ -993,9 +993,9 @@ function buildRoute(options, mode, protectedOutbound = "proxy", strictPrivacy = 
     });
   }
 
-  // TUN + split Discord: Discord goes direct (past the tunnel) so that winws
-  // desyncs it on the real interface. winws is NOT paused in TUN in this case (see
-  // dpi-view.setDpiVpnMode). The VPN node is already in winws exclude — its traffic is left alone.
+  // TUN + split Discord: Discord goes direct (past the tunnel) so that winws2
+  // desyncs it on the real interface. winws2 is NOT paused in TUN in this case (see
+  // dpi-view.setDpiVpnMode). The VPN node is already in winws2 exclude — its traffic is left alone.
   //
   // Process + domains, not just one: domain rules cover Discord in
   // the browser but not voice UDP (see DISCORD_PROCESS_NAMES), while the process

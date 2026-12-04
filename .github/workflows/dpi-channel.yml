@@ -1,11 +1,13 @@
-name: DPI channel (Flowseal sync)
+name: DPI channel v2 (Flowseal zapret2 sync)
 
 # Signed data-channel publisher. Scheduled runs consume only immutable GitHub
 # releases whose ZIP carries a GitHub-provided SHA-256 digest. Manual runs may
 # still pin an exact tag/checksum or use the reviewed SourceForge fallback.
-# gen_strategies.py fail-closed validates the elevated winws argument allowlist,
-# then the job collects strategies.json, lists and bounded .bin payloads,
-# signs the bundle and publishes it to the `dpi-channel` prerelease. Ninety pulls
+# gen_strategies.py fail-closed validates the elevated winws2 argument allowlist,
+# then the job collects strategies.json, youtube-ws.json, blobs.json, lists and
+# bounded .bin payloads, signs the bundle and publishes it to the `dpi-channel-v2`
+# prerelease. Only Flowseal 2.x (zapret2) releases feed it. The zapret1
+# `dpi-channel` release stays published, frozen, for earlier Ninety versions. Ninety pulls
 # this bundle on the fly, verifies the signature and applies it — WITHOUT an app
 # update. service/hosts and service/ipset-service.txt follow the same immutable
 # release as the strategies: they are read from the commit the release tag peels
@@ -17,10 +19,10 @@ name: DPI channel (Flowseal sync)
 # the user LAN or blackhole it, and no unbounded or malformed input gets our
 # signature. Hijacking a domain to another public host is NOT covered — that
 # would need a reviewed domain allowlist, which is what pinning used to be.
-# The engine (winws.exe/WinDivert) is NOT touched here — it ships via the signed
-# OTA release (see engine-watch.yml: watches bol-van/zapret-win-bundle, PR).
+# The engine (winws2.exe, its Lua scripts, WinDivert) is NOT touched here — it
+# ships via the signed OTA release (see engine-watch.yml: watches bol-van/zapret2, PR).
 #
-# prerelease=true matters: dpi-channel must NOT become "Latest", otherwise it
+# prerelease=true matters: dpi-channel-v2 must NOT become "Latest", otherwise it
 # would shadow the app updater endpoint (releases/latest/download/latest.json).
 
 on:
@@ -54,7 +56,7 @@ permissions:
   contents: write
 
 concurrency:
-  group: dpi-channel
+  group: dpi-channel-v2
   cancel-in-progress: false
 
 jobs:
@@ -134,13 +136,17 @@ jobs:
             [[ "$sha" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::failed to peel upstream tag"; exit 1; }
           fi
           [[ "$expected" =~ ^[0-9a-fA-F]{64}$ ]] || { echo "::error::resolved archive SHA-256 is invalid"; exit 1; }
+          # Channel v2 carries zapret2 strategies only: a 1.x (zapret1) release
+          # is for the other engine and must never be signed into it.
+          major="${tag%%.*}"
+          [[ "$major" =~ ^[0-9]+$ ]] && [ "$major" -ge 2 ] || { echo "::error::Flowseal $tag is not a zapret2 (2.x) release"; exit 1; }
 
           # Scheduled/latest mode may advance or republish the same version, but
           # never auto-sign a downgrade if upstream deletes/moves its Latest.
           # Exact manual tag+checksum remains the explicit rollback mechanism.
-          if [ "$automatic" = true ] && gh release view dpi-channel --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+          if [ "$automatic" = true ] && gh release view dpi-channel-v2 --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
             current_candidates=()
-            if downloaded_version=$(gh release download dpi-channel --repo "$GITHUB_REPOSITORY" \
+            if downloaded_version=$(gh release download dpi-channel-v2 --repo "$GITHUB_REPOSITORY" \
               --pattern version.txt --output - 2>/dev/null); then
               asset_current=$(printf '%s' "$downloaded_version" | tr -d '\r\n')
               if [[ "$asset_current" =~ ^[A-Za-z0-9._-]+$ ]]; then
@@ -151,7 +157,7 @@ jobs:
             # are written before assets and stay a monotonic record, even if
             # version.txt hasn't been uploaded yet. We take the maximum of the two
             # valid versions, so an old asset doesn't weaken a new record.
-            notes_current=$(gh release view dpi-channel --repo "$GITHUB_REPOSITORY" \
+            notes_current=$(gh release view dpi-channel-v2 --repo "$GITHUB_REPOSITORY" \
               --json body --jq .body | tr ' ' '\n' | sed -n 's/^flowseal=//p')
             if [[ "$notes_current" =~ ^[A-Za-z0-9._-]+$ ]]; then
               current_candidates+=("$notes_current")
@@ -289,7 +295,7 @@ jobs:
           set -euo pipefail
           python3 - "$FL_DIR/.service" <<'PY'
           # Fail-closed shape check. These two files are the only channel content
-          # that touches the system outside winws: hosts is written into the
+          # that touches the system outside winws2: hosts is written into the
           # Windows hosts file, ipset-service.txt selects which destinations the
           # service profile desyncs. Upstream is no longer manually reviewed, so
           # anything that is not plainly a public-unicast bypass entry is refused.
@@ -361,8 +367,11 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p bundle/lists bundle/bin bundle/service
+          # Writes youtube-ws.json and blobs.json next to strategies.json.
           python3 src-tauri/dpi/gen_strategies.py "$FL_DIR" bundle/strategies.json
-          test -s bundle/strategies.json
+          for f in strategies.json youtube-ws.json blobs.json; do
+            test -s "bundle/$f" || { echo "::error::generator did not write $f"; exit 1; }
+          done
           test -d "$FL_DIR/lists" || { echo "::error::lists directory missing"; exit 1; }
           test -d "$FL_DIR/bin" || { echo "::error::bin directory missing"; exit 1; }
           # base lists only (user lists live on the client, we don't ship them)
@@ -411,12 +420,19 @@ jobs:
           python3 - <<'PY'
           import json, re, os, sys
           strat = json.load(open("bundle/strategies.json"))
+          ws = json.load(open("bundle/youtube-ws.json"))
+          blobs = json.load(open("bundle/blobs.json"))
           have = set(os.listdir("bundle/bin"))
+          args = [a for st in strat for a in st["args"]]
+          args += ws["options"] + ws["profile"]
+          args += [a for mode in ws["modes"] for a in mode["actions"] + mode["extra"]]
           need = set()
-          for st in strat:
-              for a in st["args"]:
-                  m = re.search(r"%BIN%([^\s]+\.bin)", a)
-                  if m: need.add(m.group(1))
+          for a in args:
+              m = re.search(r"%BIN%([^\s]+\.bin)", a)
+              if m: need.add(m.group(1))
+          # The editor translates pasted Flowseal lines through the blob table,
+          # so every file it names must ship too.
+          need.update(blobs.values())
           missing = sorted(need - have)
           if missing:
               print("::error::strategies reference missing .bin files: " + ", ".join(missing))
@@ -465,8 +481,8 @@ jobs:
           set -euo pipefail
           changed=true
           mkdir -p previous
-          if gh release view dpi-channel --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1 \
-            && gh release download dpi-channel --repo "$GITHUB_REPOSITORY" \
+          if gh release view dpi-channel-v2 --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1 \
+            && gh release download dpi-channel-v2 --repo "$GITHUB_REPOSITORY" \
               --pattern dpi-channel.zip \
               --pattern dpi-channel.zip.sig \
               --pattern version.txt \
@@ -535,7 +551,7 @@ jobs:
           npx --no-install tauri signer sign --private-key "$DPI_CHANNEL_SIGNING_PRIVATE_KEY" --password "$DPI_CHANNEL_SIGNING_PRIVATE_KEY_PASSWORD" dpi-channel.zip
           test -f dpi-channel.zip.sig
 
-      - name: Publish to the dpi-channel release
+      - name: Publish to the dpi-channel-v2 release
         if: steps.chk.outputs.changed == 'true'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -549,14 +565,14 @@ jobs:
         run: |
           set -euo pipefail
           notes="flowseal=$UPSTREAM_TAG source=$UPSTREAM_SOURCE upstream_commit=${UPSTREAM_COMMIT:-none} upstream_sha256=$UPSTREAM_SHA256 service_mode=$SERVICE_MODE service_upstream_sha256=${SERVICE_SHA256:-release-commit} sha256=$BUNDLE_SHA256"
-          if gh release view dpi-channel >/dev/null 2>&1; then
-            gh release edit dpi-channel --prerelease --notes "$notes"
+          if gh release view dpi-channel-v2 >/dev/null 2>&1; then
+            gh release edit dpi-channel-v2 --prerelease --notes "$notes"
           else
-            gh release create dpi-channel --prerelease --title "DPI channel (strategy data)" --notes "$notes"
+            gh release create dpi-channel-v2 --prerelease --title "DPI channel v2 (zapret2 strategy data)" --notes "$notes"
           fi
           # version.txt as a separate asset: dpi_check_update reads it directly
           # (cheap, no full bundle download) and compares with the local version.
           # Check source = install source (this same channel) → no "broken loop".
           cp bundle/version.txt version.txt
-          gh release upload dpi-channel dpi-channel.zip dpi-channel.zip.sig version.txt --clobber
+          gh release upload dpi-channel-v2 dpi-channel.zip dpi-channel.zip.sig version.txt --clobber
           echo "channel published: flowseal=$UPSTREAM_TAG"

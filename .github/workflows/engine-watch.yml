@@ -1,10 +1,16 @@
-name: Engine watch (bol-van)
+name: Engine watch (bol-van/zapret2)
 
-# winws engine watcher. Once a week it downloads the canonical binaries from
-# bol-van/zapret-win-bundle (zapret-winws/) and compares them with our bundle
-# in src-tauri/dpi/bin/. If the engine changed — opens a PR with the update.
-# NO automerge: the kernel driver + .exe ship only after review → signed OTA.
-# .bin payloads are NOT touched here (they come from the Flowseal data channel).
+# zapret2 engine watcher. Once a week it takes the latest bol-van/zapret2 release
+# (the ZIP must match the SHA-256 digest GitHub publishes for the asset) and
+# compares winws2.exe, WinDivert, cygwin1.dll and the engine's Lua libraries
+# (zapret-lib.lua, zapret-antidpi.lua) with our bundle. Flowseal's own Lua
+# scripts (wssize-*, quic-upgrade) run inside the same elevated engine, so they
+# are compared with the latest immutable Flowseal release here too, not shipped
+# by the data channel. If anything changed it opens a PR that also rebuilds the
+# Monkey copies in bin-monkey (same files, WinDivert.dll patched to the Monkey
+# service name). NO automerge: the kernel driver, the .exe and the Lua code ship
+# only after review → signed OTA. .bin payloads are NOT touched here (they come
+# from the Flowseal data channel, see dpi-channel.yml).
 
 on:
   schedule:
@@ -21,23 +27,84 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - name: Download the engine from zapret-win-bundle
+      - name: Download the engine and its Lua scripts
+        id: dl
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -euo pipefail
-          base="https://raw.githubusercontent.com/bol-van/zapret-win-bundle/master/zapret-winws"
-          mkdir -p new
-          for f in winws.exe WinDivert64.sys WinDivert.dll cygwin1.dll; do
-            curl -fsSL -o "new/$f" "$base/$f"
+          mkdir -p new/bin new/lua
+
+          # $1 repo, $2 release JSON, $3 asset name, $4 output file: download a
+          # release asset and check it against GitHub's own SHA-256 digest.
+          fetch() {
+            local asset url digest
+            asset=$(jq -c --arg name "$3" '.assets[] | select(.name == $name)' <<<"$2")
+            [ -n "$asset" ] || { echo "::error::$1: release asset $3 not found"; exit 1; }
+            url=$(jq -r .browser_download_url <<<"$asset")
+            digest=$(jq -r .digest <<<"$asset")
+            [[ "$digest" =~ ^sha256:[0-9a-fA-F]{64}$ ]] || { echo "::error::$1: $3 has no SHA-256 digest"; exit 1; }
+            curl -fsSL --max-time 120 -o "$4" "$url"
+            size=$(stat -c '%s' "$4")
+            [ "$size" -gt 0 ] && [ "$size" -le 134217728 ] || { echo "::error::$1: $3 exceeds 128 MiB"; exit 1; }
+            echo "${digest#sha256:}  $4" | sha256sum --check --strict
+          }
+          # $1 zip, $2 member path, $3 output: extract one regular file.
+          member() {
+            python3 - "$1" "$2" "$3" <<'PY'
+          import stat, sys, zipfile
+          archive, name, out = sys.argv[1:4]
+          with zipfile.ZipFile(archive) as z:
+              info = z.getinfo(name)
+              mode = info.external_attr >> 16
+              if mode and stat.S_IFMT(mode) != stat.S_IFREG:
+                  raise SystemExit(f"non-regular entry: {name}")
+              if not 0 < info.file_size <= 16 * 1024 * 1024:
+                  raise SystemExit(f"unexpected size: {name} ({info.file_size})")
+              with open(out, "wb") as f:
+                  f.write(z.read(info))
+          PY
+          }
+
+          release=$(gh api repos/bol-van/zapret2/releases/latest)
+          [ "$(jq -r .draft <<<"$release")" = false ] || { echo "::error::zapret2 latest is a draft"; exit 1; }
+          [ "$(jq -r .prerelease <<<"$release")" = false ] || { echo "::error::zapret2 latest is a prerelease"; exit 1; }
+          tag=$(jq -r .tag_name <<<"$release")
+          [[ "$tag" =~ ^v[0-9]+(\.[0-9]+)+$ ]] || { echo "::error::unexpected zapret2 tag"; exit 1; }
+          fetch bol-van/zapret2 "$release" "zapret2-$tag.zip" zapret2.zip
+          root="zapret2-$tag"
+          for f in winws2.exe WinDivert64.sys WinDivert.dll cygwin1.dll; do
+            member zapret2.zip "$root/binaries/windows-x86_64/$f" "new/bin/$f"
           done
+          for f in zapret-lib.lua zapret-antidpi.lua; do
+            member zapret2.zip "$root/lua/$f" "new/lua/$f"
+          done
+
+          fl=$(gh api repos/Flowseal/zapret-discord-youtube/releases/latest)
+          [ "$(jq -r .immutable <<<"$fl")" = true ] || { echo "::error::latest Flowseal release is not immutable"; exit 1; }
+          [ "$(jq -r .prerelease <<<"$fl")" = false ] || { echo "::error::latest Flowseal release is a prerelease"; exit 1; }
+          fl_tag=$(jq -r .tag_name <<<"$fl")
+          [[ "$fl_tag" =~ ^[0-9]+(\.[0-9A-Za-z]+)*$ ]] || { echo "::error::unexpected Flowseal tag"; exit 1; }
+          fetch Flowseal/zapret-discord-youtube "$fl" "zapret-discord-youtube-$fl_tag.zip" flowseal.zip
+          for f in wssize-compensate.lua wssize-retry.lua quic-upgrade.lua; do
+            member flowseal.zip "zapret-discord-youtube-$fl_tag/lua/$f" "new/lua/$f"
+          done
+
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          echo "fl_tag=$fl_tag" >> "$GITHUB_OUTPUT"
+          echo "zapret2 $tag, Flowseal Lua $fl_tag"
 
       - name: Compare with the bundle
         id: cmp
         run: |
+          set -euo pipefail
           changed=0
-          for f in winws.exe WinDivert64.sys WinDivert.dll cygwin1.dll; do
-            a=$(sha256sum "new/$f" | awk '{print $1}')
-            b=$(sha256sum "src-tauri/dpi/bin/$f" 2>/dev/null | awk '{print $1}')
-            if [ "$a" != "$b" ]; then changed=1; echo "changed: $f"; fi
+          for f in winws2.exe WinDivert64.sys WinDivert.dll cygwin1.dll; do
+            cmp -s "new/bin/$f" "src-tauri/dpi/bin/$f" || { changed=1; echo "changed: bin/$f"; }
+          done
+          for f in new/lua/*.lua; do
+            name=$(basename "$f")
+            cmp -s "$f" "src-tauri/dpi/lua/$name" || { changed=1; echo "changed: lua/$name"; }
           done
           echo "changed=$changed" >> "$GITHUB_OUTPUT"
           [ "$changed" = "0" ] && echo "engine is up to date" || true
@@ -46,33 +113,33 @@ jobs:
         if: steps.cmp.outputs.changed == '1'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          ZAPRET2_TAG: ${{ steps.dl.outputs.tag }}
+          FLOWSEAL_TAG: ${{ steps.dl.outputs.fl_tag }}
         run: |
           set -euo pipefail
-          for f in winws.exe WinDivert64.sys WinDivert.dll cygwin1.dll; do
-            cp "new/$f" "src-tauri/dpi/bin/$f"
-          done
-          # engine-version.txt is only a fallback (runtime reads `winws --version`).
-          # The version is embedded in winws.exe — the banner is "github version %s"
-          # and the token is e.g. v72.12. Take it from the binary so the fallback
-          # matches what the runtime prints; a build date is not a version. If the
-          # token cannot be read, keep the previous value instead of overwriting it.
-          ver=$(strings -a new/winws.exe | grep -oxE 'v[0-9]+(\.[0-9]+)+' | head -1 || true)
-          if [ -n "$ver" ]; then
-            printf 'zapret %s\n' "$ver" > src-tauri/dpi/engine-version.txt
-          fi
+          cp new/bin/* src-tauri/dpi/bin/
+          cp new/lua/*.lua src-tauri/dpi/lua/
+          # Monkey mode: the same engine and Microsoft-signed driver under another
+          # service/file name; only WinDivert.dll is patched to load it.
+          cp new/bin/winws2.exe new/bin/cygwin1.dll src-tauri/dpi/bin-monkey/
+          cp new/bin/WinDivert64.sys src-tauri/dpi/bin-monkey/Monkey64.sys
+          python3 scripts/patch-monkey-windivert.py new/bin/WinDivert.dll src-tauri/dpi/bin-monkey/WinDivert.dll
+          # engine-version.txt is only a fallback (the runtime asks winws2 itself).
+          printf 'zapret2 %s\n' "$ZAPRET2_TAG" > src-tauri/dpi/engine-version.txt
           # The third-party notices name the engine version too.
           node scripts/gen-notices.mjs
           branch="engine-bump-$(date -u +%Y%m%d-%H%M)"
           git config user.name "ninety-bot"
           git config user.email "noreply@190x4.pw"
           git checkout -b "$branch"
-          git add src-tauri/dpi/bin/winws.exe src-tauri/dpi/bin/WinDivert64.sys \
+          git add src-tauri/dpi/bin/winws2.exe src-tauri/dpi/bin/WinDivert64.sys \
                   src-tauri/dpi/bin/WinDivert.dll src-tauri/dpi/bin/cygwin1.dll \
+                  src-tauri/dpi/bin-monkey src-tauri/dpi/lua \
                   src-tauri/dpi/engine-version.txt \
                   src-tauri/licenses/THIRD-PARTY-NOTICES.md
-          git commit -m "chore(engine): bump winws/WinDivert from bol-van/zapret-win-bundle"
+          git commit -m "chore(engine): bump zapret2 to $ZAPRET2_TAG (Flowseal Lua $FLOWSEAL_TAG)"
           git push -u origin "$branch"
           gh pr create \
             --base main --head "$branch" \
-            --title "winws engine update (bol-van)" \
-            --body "Auto-PR: winws.exe/WinDivert changed in bol-van/zapret-win-bundle. Check \`engine-version.txt\` (the runtime reads the version from \`winws --version\` anyway) and merge → signed OTA release. \`.bin\` payloads are NOT touched — they come from the Flowseal data channel."
+            --title "zapret2 engine update ($ZAPRET2_TAG)" \
+            --body "Auto-PR: winws2.exe, WinDivert or the engine Lua scripts changed (bol-van/zapret2 $ZAPRET2_TAG, Flowseal Lua $FLOWSEAL_TAG). Review the Lua diff: the custom-strategy allowlist (winws2.rs) and gen_strategies.py list the reviewed desync functions, and a new function needs them updated together. Merge → signed OTA release. \`.bin\` payloads are NOT touched — they come from the Flowseal data channel."

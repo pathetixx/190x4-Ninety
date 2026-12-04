@@ -42,7 +42,9 @@
       "dpi/bin/*": "dpi/bin/",
       "dpi/bin-monkey/*": "dpi/bin-monkey/",
       "dpi/lists/*": "dpi/lists/",
+      "dpi/lua/*": "dpi/lua/",
       "dpi/strategies.json": "dpi/strategies.json",
+      "dpi/youtube-ws.json": "dpi/youtube-ws.json",
       "dpi/version.txt": "dpi/version.txt",
       "dpi/engine-version.txt": "dpi/engine-version.txt",
       "flags/*": "flags/"

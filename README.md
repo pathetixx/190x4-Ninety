@@ -135,7 +135,7 @@ Engineering notes:
 - [Safe module extraction plan](./docs/MODULE_EXTRACTION_PLAN.md) — staged split of `main.js`, `singbox.js` and `dpi.rs`.
 - [Encrypted profile-store migration](./docs/PROFILE_STORE_MIGRATION.md) — how `profile-store.v1` works and how WebView keys are retired.
 - [Hardening notes](./docs/hardening-notes.md) — sensitive-storage checklist for follow-up changes.
-- [DPI channel key rotation](./docs/DPI_CHANNEL_KEY_ROTATION.md) — how the `dpi-channel` minisign key is rotated. Written in Russian.
+- [DPI channel key rotation](./docs/DPI_CHANNEL_KEY_ROTATION.md) — how the `dpi-channel-v2` minisign key is rotated. Written in Russian.
 
 ## Security and privacy notes
 
@@ -230,7 +230,7 @@ Thank you 🖤
 Ninety bundles third-party engines and drivers that keep their own licenses:
 sing-box (GPL-3.0-or-later), Xray-core (MPL-2.0), NaiveProxy (BSD-3-Clause),
 TrustTunnel Client (Apache-2.0), Wintun (WireGuard LLC prebuilt binaries
-license), zapret/winws (MIT), WinDivert (LGPL-3.0 or GPL-2.0) and the Cygwin
+license), zapret2/winws2 (MIT), WinDivert (LGPL-3.0 or GPL-2.0) and the Cygwin
 runtime (LGPL-3.0). Each one runs as a separate process, so Ninety's own code
 stays MIT.
 

@@ -5,3 +5,6 @@ src-tauri/windows/license.rtf -text
 # Windows checkout must not turn its LF into CRLF, or the sheet stops matching
 # the generator on the release runner.
 src/lib/build-info.js -text
+
+# zapret2 Lua scripts ship byte-identical to upstream (engine-watch compares hashes).
+src-tauri/dpi/lua/*.lua -text

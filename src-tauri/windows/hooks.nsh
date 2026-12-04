@@ -7,7 +7,7 @@
 ;
 ; We terminate ONLY processes with our binaries' names whose image lies inside
 ; $INSTDIR. The former `taskkill /IM` killed same-named processes of other programs:
-; xray.exe/sing-box.exe of v2rayN, winws.exe of zapret/Flowseal.
+; xray.exe/sing-box.exe of v2rayN, winws.exe/winws2.exe of zapret/Flowseal.
 ;
 ; System proxy: Ninety's regular exit (RunEvent::Exit → vpn::force_cleanup)
 ; restores the Windows proxy, but a forced termination doesn't. So BEFORE
@@ -317,6 +317,8 @@ Function ${PREFIX}NinetyStopInstalledProcesses
       ${OrIf} $4 == "xray.exe"
       ${OrIf} $4 == "naive.exe"
       ${OrIf} $4 == "trusttunnel_client.exe"
+      ${OrIf} $4 == "winws2.exe"
+      ; The zapret1 engine of earlier Ninety versions: an OTA from one stops it too.
       ${OrIf} $4 == "winws.exe"
       ${OrIf} $4 == "ninety-tunnel-svc.exe"
         StrCpy $5 1
@@ -453,6 +455,13 @@ FunctionEnd
 !macro NSIS_HOOK_PREINSTALL
   DetailPrint "Подготовка к установке: завершаем компоненты Ninety..."
   !insertmacro NinetyStopRuntime ""
+  ; The installer only adds and overwrites files. The zapret1 engine and its payload
+  ; set would stay next to the zapret2 one: dpi.rs mirrors every bundled .bin into
+  ; bin-data, so stale payloads would reappear in the UDP fake picker. The current
+  ; set is written right after this hook.
+  Delete "$INSTDIR\dpi\bin\winws.exe"
+  Delete "$INSTDIR\dpi\bin-monkey\winws.exe"
+  Delete "$INSTDIR\dpi\bin\*.bin"
 !macroend
 
 !macro NSIS_HOOK_PREUNINSTALL

@@ -140,7 +140,7 @@ NaiveProxy и TrustTunnel запускаются через собственны
 - [Safe module extraction plan](./docs/MODULE_EXTRACTION_PLAN.md) — поэтапное разделение `main.js`, `singbox.js` и `dpi.rs`.
 - [Encrypted profile-store migration](./docs/PROFILE_STORE_MIGRATION.md) — устройство `profile-store.v1` и отказ от ключей WebView.
 - [Ninety hardening notes](./docs/hardening-notes.md) — памятка по хранению чувствительных данных.
-- [Ротация ключа DPI-канала](./docs/DPI_CHANNEL_KEY_ROTATION.md) — порядок смены minisign-ключа канала `dpi-channel`.
+- [Ротация ключа DPI-канала](./docs/DPI_CHANNEL_KEY_ROTATION.md) — порядок смены minisign-ключа канала `dpi-channel-v2`.
 
 ## Безопасность и приватность
 
@@ -235,7 +235,7 @@ TGbdvr1gSYgQciFNRjwdmAmCbNLjK9wgJR
 Вместе с Ninety поставляются сторонние движки и драйверы со своими лицензиями:
 sing-box (GPL-3.0-or-later), Xray-core (MPL-2.0), NaiveProxy (BSD-3-Clause),
 TrustTunnel Client (Apache-2.0), Wintun (лицензия WireGuard LLC на готовые
-бинарники), zapret/winws (MIT), WinDivert (LGPL-3.0 или GPL-2.0) и рантайм
+бинарники), zapret2/winws2 (MIT), WinDivert (LGPL-3.0 или GPL-2.0) и рантайм
 Cygwin (LGPL-3.0). Каждый работает отдельным процессом, поэтому собственный код
 Ninety остаётся под MIT.
 

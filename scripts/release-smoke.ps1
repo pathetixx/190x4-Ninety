@@ -47,8 +47,10 @@ $portableFiles = @(
   "trusttunnel_client.exe",
   "wintun.dll",
   "dpi/strategies.json",
-  "dpi/bin/winws.exe",
-  "dpi/bin-monkey/winws.exe",
+  "dpi/youtube-ws.json",
+  "dpi/bin/winws2.exe",
+  "dpi/bin-monkey/winws2.exe",
+  "dpi/lua/zapret-lib.lua",
   "flags/ru.png"
 )
 foreach ($name in $portableFiles) {
@@ -206,8 +208,8 @@ try {
   Assert-Release ($exit -eq 0) "clean NSIS install завершился с кодом $exit"
   foreach ($name in @(
     "Ninety.exe", "uninstall.exe", "sing-box.exe", "xray.exe", "naive.exe",
-    "trusttunnel_client.exe", "wintun.dll", "dpi/strategies.json", "dpi/bin/winws.exe",
-    "dpi/bin-monkey/winws.exe", "flags/ma.png", "flags/ru.png"
+    "trusttunnel_client.exe", "wintun.dll", "dpi/strategies.json", "dpi/youtube-ws.json", "dpi/bin/winws2.exe",
+    "dpi/bin-monkey/winws2.exe", "dpi/lua/zapret-lib.lua", "flags/ma.png", "flags/ru.png"
   )) {
     Assert-Release (Test-Path -LiteralPath (Join-Path $legacyInstall $name) -PathType Leaf) `
       "production NSIS не установил $name"

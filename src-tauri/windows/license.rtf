@@ -13,7 +13,7 @@ WHAT YOU ARE INSTALLING:\par
   \u8226?  naive.exe and trusttunnel_client.exe \u8212? local protocol bridges for\par
      NaiveProxy and TrustTunnel.\par
   \u8226?  wintun.dll \u8212? the virtual network adapter component for VPN \u183? TUN mode.\par
-  \u8226?  winws.exe, WinDivert64.sys and Monkey64.sys \u8212? DPI-bypass components.\par
+  \u8226?  winws2.exe, WinDivert64.sys and Monkey64.sys \u8212? DPI-bypass components.\par
 \par
 Ninety does not install its own permanently running Windows service.\par
 Elevated access is requested only for operations that require it: VPN \u183? TUN,\par
@@ -41,7 +41,7 @@ THIRD-PARTY COMPONENTS:\par
   \u8226?  xray.exe \u8212? MPL-2.0. Source: https://github.com/XTLS/Xray-core\par
   \u8226?  naive.exe \u8212? BSD-3-Clause. trusttunnel_client.exe \u8212? Apache-2.0.\par
   \u8226?  wintun.dll \u8212? Wintun Prebuilt Binaries License (WireGuard LLC).\par
-  \u8226?  winws.exe and the DPI data \u8212? MIT (zapret). WinDivert.dll, WinDivert64.sys\par
+  \u8226?  winws2.exe and the DPI data \u8212? MIT (zapret2). WinDivert.dll, WinDivert64.sys\par
      and Monkey64.sys \u8212? LGPL-3.0 or GPL-2.0, your choice. cygwin1.dll \u8212? LGPL-3.0.\par
 \par
   Full license texts and per-component details, including which files were\par
@@ -91,7 +91,7 @@ https://github.com/pathetixx/190x4-Ninety\par
   \u8226?  naive.exe \u1080? trusttunnel_client.exe \u8212? \u1083?\u1086?\u1082?\u1072?\u1083?\u1100?\u1085?\u1099?\u1077? \u1082?\u1083?\u1080?\u1077?\u1085?\u1090?\u1099?-\u1084?\u1086?\u1089?\u1090?\u1099? \u1076?\u1083?\u1103?\par
      NaiveProxy \u1080? TrustTunnel.\par
   \u8226?  wintun.dll \u8212? \u1082?\u1086?\u1084?\u1087?\u1086?\u1085?\u1077?\u1085?\u1090? \u1074?\u1080?\u1088?\u1090?\u1091?\u1072?\u1083?\u1100?\u1085?\u1086?\u1075?\u1086? \u1089?\u1077?\u1090?\u1077?\u1074?\u1086?\u1075?\u1086? \u1072?\u1076?\u1072?\u1087?\u1090?\u1077?\u1088?\u1072? \u1076?\u1083?\u1103? VPN \u183? TUN.\par
-  \u8226?  winws.exe, WinDivert64.sys \u1080? Monkey64.sys \u8212? \u1082?\u1086?\u1084?\u1087?\u1086?\u1085?\u1077?\u1085?\u1090?\u1099? \u1086?\u1073?\u1093?\u1086?\u1076?\u1072? DPI.\par
+  \u8226?  winws2.exe, WinDivert64.sys \u1080? Monkey64.sys \u8212? \u1082?\u1086?\u1084?\u1087?\u1086?\u1085?\u1077?\u1085?\u1090?\u1099? \u1086?\u1073?\u1093?\u1086?\u1076?\u1072? DPI.\par
 \par
 Ninety \u1085?\u1077? \u1091?\u1089?\u1090?\u1072?\u1085?\u1072?\u1074?\u1083?\u1080?\u1074?\u1072?\u1077?\u1090? \u1087?\u1086?\u1089?\u1090?\u1086?\u1103?\u1085?\u1085?\u1086? \u1088?\u1072?\u1073?\u1086?\u1090?\u1072?\u1102?\u1097?\u1091?\u1102? \u1089?\u1086?\u1073?\u1089?\u1090?\u1074?\u1077?\u1085?\u1085?\u1091?\u1102? Windows-\u1089?\u1083?\u1091?\u1078?\u1073?\u1091?.\par
 \u1057?\u1080?\u1089?\u1090?\u1077?\u1084?\u1085?\u1099?\u1077? \u1087?\u1088?\u1072?\u1074?\u1072? \u1079?\u1072?\u1087?\u1088?\u1072?\u1096?\u1080?\u1074?\u1072?\u1102?\u1090?\u1089?\u1103? \u1090?\u1086?\u1083?\u1100?\u1082?\u1086? \u1076?\u1083?\u1103? \u1086?\u1087?\u1077?\u1088?\u1072?\u1094?\u1080?\u1081?, \u1082?\u1086?\u1090?\u1086?\u1088?\u1099?\u1084? \u1086?\u1085?\u1080? \u1085?\u1077?\u1086?\u1073?\u1093?\u1086?\u1076?\u1080?\u1084?\u1099?:\par
@@ -121,7 +121,7 @@ Ninety \u1085?\u1077? \u1091?\u1089?\u1090?\u1072?\u1085?\u1072?\u1074?\u1083?\u
   \u8226?  xray.exe \u8212? MPL-2.0. \u1048?\u1089?\u1093?\u1086?\u1076?\u1085?\u1080?\u1082?\u1080?: https://github.com/XTLS/Xray-core\par
   \u8226?  naive.exe \u8212? BSD-3-Clause. trusttunnel_client.exe \u8212? Apache-2.0.\par
   \u8226?  wintun.dll \u8212? Wintun Prebuilt Binaries License (WireGuard LLC).\par
-  \u8226?  winws.exe \u1080? \u1076?\u1072?\u1085?\u1085?\u1099?\u1077? DPI \u8212? MIT (zapret). WinDivert.dll, WinDivert64.sys \u1080?\par
+  \u8226?  winws2.exe \u1080? \u1076?\u1072?\u1085?\u1085?\u1099?\u1077? DPI \u8212? MIT (zapret2). WinDivert.dll, WinDivert64.sys \u1080?\par
      Monkey64.sys \u8212? LGPL-3.0 \u1080?\u1083?\u1080? GPL-2.0 \u1085?\u1072? \u1074?\u1072?\u1096? \u1074?\u1099?\u1073?\u1086?\u1088?. cygwin1.dll \u8212? LGPL-3.0.\par
 \par
   \u1055?\u1086?\u1083?\u1085?\u1099?\u1077? \u1090?\u1077?\u1082?\u1089?\u1090?\u1099? \u1083?\u1080?\u1094?\u1077?\u1085?\u1079?\u1080?\u1081? \u1080? \u1088?\u1072?\u1079?\u1073?\u1086?\u1088? \u1087?\u1086? \u1082?\u1086?\u1084?\u1087?\u1086?\u1085?\u1077?\u1085?\u1090?\u1072?\u1084?, \u1074?\u1082?\u1083?\u1102?\u1095?\u1072?\u1103? \u1090?\u1086?, \u1082?\u1072?\u1082?\u1080?\u1077? \u1092?\u1072?\u1081?\u1083?\u1099? \u1073?\u1099?\u1083?\u1080?\par

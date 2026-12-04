@@ -1201,7 +1201,7 @@ mod tests {
     #[test]
     fn program_paths_exclude_user_data_and_backups() {
         assert!(safe_program_path(Path::new("Ninety.exe")));
-        assert!(safe_program_path(Path::new("dpi/bin/winws.exe")));
+        assert!(safe_program_path(Path::new("dpi/bin/winws2.exe")));
         assert!(!safe_program_path(Path::new("NinetyData/config/x")));
         assert!(!safe_program_path(Path::new("ninetydata/x")));
         assert!(!safe_program_path(Path::new(
@@ -1422,7 +1422,7 @@ mod tests {
         let root = temp_root("cleanup-scope");
         std::fs::write(root.join("Ninety.exe.ninety-old"), "old").unwrap();
         std::fs::create_dir_all(root.join("dpi")).unwrap();
-        std::fs::write(root.join("dpi/winws.exe.ninety-old-1"), "old").unwrap();
+        std::fs::write(root.join("dpi/winws2.exe.ninety-old-1"), "old").unwrap();
         let recovered = root.join("NinetyData.recovered-20261116-120000/config");
         std::fs::create_dir_all(&recovered).unwrap();
         std::fs::write(recovered.join("x.ninety-old"), "user").unwrap();
@@ -1432,7 +1432,7 @@ mod tests {
         cleanup_leftovers(&root);
         assert!(root.join("notes.ninety-old").is_file());
         assert!(!root.join("Ninety.exe.ninety-old").exists());
-        assert!(!root.join("dpi/winws.exe.ninety-old-1").exists());
+        assert!(!root.join("dpi/winws2.exe.ninety-old-1").exists());
         assert!(recovered.join("x.ninety-old").is_file());
         assert!(root.join("mine/notes.ninety-old").is_file());
         let _ = std::fs::remove_dir_all(&root);

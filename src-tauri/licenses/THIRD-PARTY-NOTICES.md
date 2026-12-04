@@ -97,16 +97,16 @@ is redistributed here unmodified, verified by SHA-256. Its license permits
 redistribution alongside software that uses Wintun through the documented API,
 which is how the engine uses it.
 
-## zapret / winws — `dpi\bin\winws.exe`, `dpi\bin-monkey\winws.exe`, strategies and domain lists
+## zapret2 / winws2 — `dpi\bin\winws2.exe`, `dpi\bin-monkey\winws2.exe`, `dpi\lua\*.lua`, strategies and domain lists
 
-The DPI-bypass engine and its data.
+The DPI-bypass engine, its Lua scripts and its data.
 
 | | |
 | --- | --- |
-| Version | engine `zapret v72.12`, strategy set `1.10.2` |
-| Source | <https://github.com/bol-van/zapret>, packaging by <https://github.com/Flowseal/zapret-discord-youtube> |
+| Version | engine `zapret2 v1.0.8`, strategy set `2.0.0` |
+| Source | <https://github.com/bol-van/zapret2>, packaging, strategies and Lua scripts by <https://github.com/Flowseal/zapret-discord-youtube> |
 | License | MIT |
-| Text | [`zapret-winws.txt`](./zapret-winws.txt) |
+| Text | [`zapret2.txt`](./zapret2.txt) |
 
 ## WinDivert — `dpi\bin\WinDivert.dll`, `dpi\bin\WinDivert64.sys`, `dpi\bin-monkey\WinDivert.dll`, `dpi\bin-monkey\Monkey64.sys`
 
@@ -125,13 +125,13 @@ The copies in `dpi\bin-monkey\` are modified, and the modification is ours:
 (`WinDivert` → `Monkey`), and `Monkey64.sys` is a byte-identical copy of
 `WinDivert64.sys` under a different file name. This exists so the driver does not
 load under a widely filtered name; the code paths are unchanged. Both files stay
-under the license above. `winws.exe` loads the DLL by name from its own
+under the license above. `winws2.exe` loads the DLL by name from its own
 directory, so either copy can be replaced with a build of your own from the
 upstream source.
 
 ## Cygwin runtime — `dpi\bin\cygwin1.dll`, `dpi\bin-monkey\cygwin1.dll`
 
-Runtime the zapret engine binaries are built against.
+Runtime the zapret2 engine binaries are built against.
 
 | | |
 | --- | --- |

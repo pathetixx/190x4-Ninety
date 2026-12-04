@@ -98,19 +98,33 @@ Use them only when:
 
 Admin rights: may be required depending on the selected action and driver state.
 
+### YouTube video
+
+The DPI engine is zapret2 (`winws2`) with the Flowseal strategy set. Besides the strategy itself, the set has a separate profile for the servers that deliver YouTube video. **YouTube video** picks how it works:
+
+- **Standard** — the set's default: the start of the connection is split into parts sent out of order;
+- **Enhanced** — the same with more parts, for when video still stalls;
+- **With a decoy packet** — a decoy packet first, then the shuffled parts;
+- **Off** — no separate profile, YouTube video goes through the selected strategy.
+
+The list comes with the strategy set, so a strategy update can add or change modes. The choice applies at once, also to automatic strategy selection and to custom strategies.
+
 ### Custom strategies
 
-**Strategies → Custom strategy** saves up to three strategies of your own, in the same format as the built-in ones: a name, a description, an experimental flag and the winws arguments split into sections by `--new`.
+**Strategies → Custom strategy** saves up to three strategies of your own, in the same format as the built-in ones: a name, a description, an experimental flag and the winws2 arguments split into sections (profiles) by `--new`.
 
-- **Base** copies the sections of a built-in strategy into the editor. Change only the sections you need: winws takes the first matching section from the top, and the rest keep working as in the base. A changed section is marked, and it can be restored from the base.
-- **Full text** edits the whole strategy at once. It accepts winws parameters, a line copied from a zapret `.bat` file, or JSON in the built-in format (`name`, `desc`, `experimental`, `args`). **Import** reads such a file and recognises the built-in strategy it was made from; **To file** and **Copy JSON** export the strategy in the same format.
-- `--wf-tcp`/`--wf-udp` interception is assembled from the section filters, so a section on a new port gets its packets. Explicit `--wf-*` ports are kept only where filters can't imply them (`*` or negated filters).
-- Fake payloads are referenced by file name, for example `@tls_clienthello_max_ru.bin`; only files from the strategy set are available. Lists are limited to the app's own list files.
-- Options that write or read arbitrary files or replace the WinDivert filter (`--debug`, `--wf-raw`, `--pidfile`, `--hostlist-auto` and similar) are rejected: winws runs with administrator rights.
+- **Base** copies the sections of a built-in strategy into the editor. Change only the sections you need: winws2 takes the first matching section from the top, and the rest keep working as in the base. A changed section is marked, and it can be restored from the base. Section labels show the profile name (`--name`), its filters and lists.
+- **Full text** edits the whole strategy at once. It accepts winws2 parameters, a line or a whole `.bat` file from Flowseal zapret 2.x, or JSON in the built-in format (`name`, `desc`, `experimental`, `args`). **Import** reads such a file and recognises the built-in strategy it was made from; **To file** and **Copy JSON** export the strategy in the same format.
+- Bypass actions are `--lua-desync=function:key=value` calls of the reviewed functions from the bundled Lua scripts (`zapret-antidpi.lua` and the YouTube video scripts). The `--lua-init` lines they need are added automatically. Your own Lua code or files, `luaexec`, `orchestrate` and similar are rejected: winws2 runs with administrator rights.
+- Fake payloads are blobs: a name from the built-in strategies (`tls_google`, `quic_google` and others), `--blob=name:@file.bin` with a file from the strategy set, or a short hex value `--blob=name:0x…`. Lists are limited to the app's own list files.
+- `--template=name` declares a reusable block in its own section, and `--import=name` pulls it into a later one, as in the Flowseal files. `%YoutubeWSOptions%` and `%YoutubeWSProfile%` mark where the YouTube video profile goes; the **YouTube video** mode fills them in.
+- `--wf-tcp-out`/`--wf-udp-out` interception is assembled from the section filters, so a section on a new port gets its packets. Explicit `--wf-*-out` ports are kept only where filters can't imply them (`*` or negated filters).
+- Options that write or read arbitrary files or replace the WinDivert filter (`--debug`, `--wf-raw`, `--pidfile`, `--hostlist-auto`, `--lua-gc` and similar) are rejected.
+- Strategies for the previous engine (zapret1: `--dpi-desync`, `--wf-tcp` and the like) are recognised and refused with a hint to rebuild them from a built-in strategy. A custom strategy saved by an earlier Ninety stays in the list marked as made for the previous engine until you rebuild or delete it.
 - The paths, the game filter, the **Where the bypass applies** setting and the active VPN server exclusion are applied to a custom strategy exactly as to a built-in one.
-- The editor checks the parameters as you type and shows the final winws command. **Check with winws** runs `winws --dry-run` with that command; it needs administrator rights, otherwise the parameters are checked at launch. Custom strategies are not part of automatic strategy selection.
+- The editor checks the parameters as you type and shows the final winws2 command. **Check with winws2** runs `winws2 --dry-run` with that command; it needs administrator rights, otherwise the parameters are checked at launch. Custom strategies are not part of automatic strategy selection.
 
-**Exclusions** accept domains, IP addresses and subnets. Addresses go to a separate IP list, because winws matches the domain list by host name only.
+**Exclusions** accept domains, IP addresses and subnets. Addresses go to a separate IP list, because winws2 matches the domain list by host name only.
 
 What can break:
 
