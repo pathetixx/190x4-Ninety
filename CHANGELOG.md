@@ -6,6 +6,22 @@ Every release, newest first — the same notes the app shows in its update windo
 
 Все релизы, свежие сверху — те же заметки, что приложение показывает в окне обновления.
 
+## v0.20.0 — 2026-12-04
+
+## English
+
+- DPI bypass now runs on the new zapret2 engine with the latest Flowseal 2.0 strategy set.
+- The DPI bypass screen has a new "YouTube video" setting: if videos stall, you can pick another bypass method for video servers.
+- Custom strategies now use the new engine's syntax and accept lines and .bat files from Flowseal 2.0.
+- Custom strategies made for the previous engine are marked in the list so you can rebuild them from a built-in strategy.
+
+## Русский
+
+- Обход DPI теперь работает на новом движке zapret2 со свежим набором стратегий Flowseal 2.0.
+- На экране обхода DPI появилась настройка «Видео YouTube»: если ролики тормозят, можно выбрать другой способ обхода для серверов видео.
+- Свои стратегии теперь пишутся в синтаксисе нового движка и принимают строки и .bat-файлы Flowseal 2.0.
+- Свои стратегии, сделанные для прежнего движка, помечены в списке, чтобы их можно было пересобрать на основе встроенной.
+
 ## v0.19.0 — 2026-11-24
 
 ## English
