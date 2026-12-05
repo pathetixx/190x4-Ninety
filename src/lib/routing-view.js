@@ -708,11 +708,12 @@ export function mountRoutingRules(rootEl, opts = {}) {
     if (!p) return;
     const type = draft.type;
     if (!draft.values.length) {
+      // Static translations with their own <b> markup and no user input, so they are not escaped.
       p.innerHTML = type === "domain"
-        ? esc(t("rr.previewDomain"))
+        ? t("rr.previewDomain")
         : type === "ip"
-          ? esc(t("rr.previewIp"))
-          : esc(t("rr.previewProcess"));
+          ? t("rr.previewIp")
+          : t("rr.previewProcess");
       p.classList.remove("rr-preview--warn");
       return;
     }
