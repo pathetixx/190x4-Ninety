@@ -11,6 +11,7 @@ import { isPlaceholderNode, partitionNodes, withoutPlaceholders } from "/lib/nod
 import { looksLikeWireguardConf, parseTrustTunnelToml, parseWireguardConf, profileProto } from "/lib/protocol-parsers.js";
 import { looksLikeOpenvpnConf, parseOpenvpnConf } from "/lib/openvpn.js";
 import { detectConfigFormat, parseClientConfig, unsupportedFormatMessage } from "/lib/config-import.js";
+import { xrayGroupServers } from "/lib/xray-config-import.js";
 import { getRememberedProxySelection, rememberProxySelection } from "/lib/proxy-selection.js";
 import { looksLikeAmneziaKey } from "/lib/amnezia-key.js";
 import { HWID_SCOPE_PROVIDER, hwidHeaders, hwidSignal, subscriptionUsesScopedHwid } from "/lib/hwid.js";
@@ -489,7 +490,9 @@ export function preferXrayJson(linkProfiles, jsonProfiles) {
   const json = Array.isArray(jsonProfiles) ? jsonProfiles : [];
   const links = Array.isArray(linkProfiles) ? linkProfiles : [];
   if (!json.length) return false;
-  const jsonKeys = new Set(json.map(looseNodeKey));
+  // A location with a balancer covers every server it switches between: the link
+  // list may point at its "proxy" while the group shows the "bridge" it falls back to.
+  const jsonKeys = new Set(json.flatMap(node => [node, ...xrayGroupServers(node)]).map(looseNodeKey));
   if (!links.every(node => jsonKeys.has(looseNodeKey(node)))) return false;
   const linkKeys = new Set(links.map(looseNodeKey));
   return json.some(node => profileProto(node) === "xray" || !linkKeys.has(looseNodeKey(node)));

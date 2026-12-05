@@ -598,7 +598,7 @@ function assertStrictBootstrapSafe(node) {
       "Этот сервер поднимает отдельный клиент Xray, которому нужен прямой DNS для адреса сервера. В строгом режиме выберите ноду с IP-адресом.",
     );
   }
-  if (proto === "xray" && !isIpLiteral(node.host)) {
+  if (proto === "xray" && !xrayDialedHosts(node).every(host => isIpLiteral(host))) {
     throw new StrictPrivacyPolicyError(
       "STRICT_PRIVACY_BOOTSTRAP_UNSAFE",
       "Этот сервер поднимает отдельный клиент Xray, которому нужен прямой DNS для адреса сервера. В строгом режиме выберите ноду с IP-адресом.",
@@ -1587,6 +1587,91 @@ function nodeToXrayOutbound(p, tag) {
   };
 }
 
+// ── a location with the panel's balancer ───────────────
+// A group profile (see balancerProfile in xray-config-import.js) carries the panel's
+// servers for one location. The bridge gives them tags unique to this node and
+// sends the node's inbound into a balancer of its own:
+//   g<N>-<tag> — a server the balancer chooses from; its selector is the prefix
+//                "g<N>-", which can't reach another node's servers ("g1-" is not a
+//                prefix of "g11-") or a hop;
+//   g<N>.<tag> — a hop a server dials through (a relay, a fragment freedom).
+// The costs come precomputed per server and are re-anchored to the new tags.
+export function isXrayGroup(node) {
+  return profileProto(node) === "xray" && Array.isArray(node?.balancer?.members);
+}
+
+const escapeRegExp = (value) => String(value).replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+
+function xrayGroupBridge(node, idx) {
+  const group = node.balancer;
+  const prefix = `g${idx}-`;
+  const candidates = new Set(group.candidates);
+  const rename = (tag) => `${candidates.has(tag) ? prefix : `g${idx}.`}${tag}`;
+  const outbounds = group.members.map((member) => {
+    const copy = stripXrayFileFields(JSON.parse(JSON.stringify(member)));
+    copy.tag = rename(member.tag);
+    delete copy.sendThrough;
+    const sockopt = copy.streamSettings?.sockopt;
+    if (sockopt?.dialerProxy) sockopt.dialerProxy = rename(sockopt.dialerProxy);
+    if (copy.proxySettings?.tag) copy.proxySettings.tag = rename(copy.proxySettings.tag);
+    return copy;
+  });
+  const costs = Object.entries(group.costs || {})
+    .filter(([tag, value]) => candidates.has(tag) && Number(value) > 0)
+    .map(([tag, value]) => ({ regexp: true, match: `^${escapeRegExp(prefix + tag)}$`, value: Number(value) }));
+  const settings = { ...(group.strategy?.settings || {}) };
+  if (costs.length) settings.costs = costs;
+  const strategy = { type: group.strategy?.type || "random" };
+  if (Object.keys(settings).length) strategy.settings = settings;
+  return {
+    outbounds,
+    balancer: { tag: `bal-${idx}`, selector: [prefix], strategy, fallbackTag: prefix + group.primary },
+    subject: prefix,
+    servers: candidates.size,
+    ping: group.ping || {},
+  };
+}
+
+// The panel probes every server every 30 s, often by downloading an image: fine for
+// Happ, which runs one location, but a subscription bridge carries every location at
+// once (hundreds of servers). Probes go to Ninety's own test URL, and the interval
+// grows with the number of servers so the whole bridge stays near one probe per
+// GROUP_PROBE_SECONDS_PER_SERVER seconds.
+const GROUP_PROBE_MIN_INTERVAL_S = 30;
+const GROUP_PROBE_SECONDS_PER_SERVER = 2;
+const GROUP_PROBE_MAX_TIMEOUT_MS = 15000;
+
+function durationMs(value) {
+  const match = /^(\d+)(ms|s|m)$/.exec(String(value || ""));
+  if (!match) return 0;
+  return Number(match[1]) * ({ ms: 1, s: 1000, m: 60000 })[match[2]];
+}
+
+function groupObservatory(groups, testUrl) {
+  const servers = groups.reduce((sum, group) => sum + group.servers, 0);
+  const interval = Math.max(GROUP_PROBE_MIN_INTERVAL_S, servers * GROUP_PROBE_SECONDS_PER_SERVER);
+  const sampling = Math.max(1, ...groups.map(group => Number(group.ping.sampling) || 0));
+  const timeoutMs = Math.min(GROUP_PROBE_MAX_TIMEOUT_MS,
+    Math.max(5000, ...groups.map(group => durationMs(group.ping.timeout))));
+  return {
+    subjectSelector: groups.map(group => group.subject),
+    pingConfig: { destination: testUrl, interval: `${interval}s`, sampling, timeout: `${timeoutMs}ms` },
+  };
+}
+
+// Every address a node's xray dials by itself (for the strict mode bootstrap check).
+function xrayDialedHosts(node) {
+  const hosts = [node?.host];
+  for (const member of isXrayGroup(node) ? node.balancer.members : []) {
+    const settings = member?.settings || {};
+    if (settings.address) hosts.push(settings.address);
+    for (const entry of [...(settings.vnext || []), ...(settings.servers || [])]) {
+      if (entry?.address) hosts.push(entry.address);
+    }
+  }
+  return hosts.map(host => String(host || "")).filter(Boolean);
+}
+
 // ── main builder ────────────────────────────────────────
 // Supports both calls:
 //   buildConfig({ profile, mode, options }) — a single vless (legacy)
@@ -1732,15 +1817,23 @@ export function buildConfig({
   // Two-core bridge: xhttp nodes → local xray, sing-box keeps a socks bridge.
   let xrayConfig = null;
   if (xray) {
-    const xIn = [], xOut = [], xRules = [];
+    const xIn = [], xOut = [], xRules = [], xGroups = [];
     nodes.forEach((n, i) => {
       if (!needsXrayBridge(n)) return;
-      const idx = xOut.length;
+      // One port per node (bridgeNeeds counts nodes), while a group adds many outbounds.
+      const idx = xIn.length;
       const port = basePorts.xray + idx;
       const inTag = `in-${idx}`, outTag = `out-${idx}`;
       xIn.push({ tag: inTag, listen: "127.0.0.1", port, protocol: "socks", settings: { auth: "noauth", udp: true } });
-      xOut.push(nodeToXrayOutbound(n, outTag));
-      xRules.push({ type: "field", inboundTag: [inTag], outboundTag: outTag });
+      if (isXrayGroup(n)) {
+        const group = xrayGroupBridge(n, idx);
+        xOut.push(...group.outbounds);
+        xGroups.push(group);
+        xRules.push({ type: "field", inboundTag: [inTag], balancerTag: group.balancer.tag });
+      } else {
+        xOut.push(nodeToXrayOutbound(n, outTag));
+        xRules.push({ type: "field", inboundTag: [inTag], outboundTag: outTag });
+      }
       // A bridge instead of vless+xhttp; the outbound tag is kept — the selector/urltest
       // reference it.
       vlessOutbounds[i] = {
@@ -1755,6 +1848,10 @@ export function buildConfig({
         outbounds: xOut,
         routing: { domainStrategy: "AsIs", rules: xRules },
       };
+      if (xGroups.length) {
+        xrayConfig.routing.balancers = xGroups.map(group => group.balancer);
+        xrayConfig.burstObservatory = groupObservatory(xGroups, testUrl);
+      }
       const xrayDns = xrayDnsServer(opts.dns?.directAddress);
       if (xrayDns) {
         xrayConfig.dns = { servers: [xrayDns] };

@@ -122,6 +122,35 @@ const TRANSPORT_TYPES = new Set([
 const TRANSPORT_PROTOS = new Set(["vless", "vmess", "trojan"]);
 // Protocols of a ready Xray outbound (proto "xray") that the xray bridge carries.
 const XRAY_RAW_PROTOCOLS = new Set(["vless", "vmess", "trojan", "shadowsocks", "hysteria"]);
+const XRAY_GROUP_STRATEGIES = new Set(["leastload", "leastping", "random", "roundrobin"]);
+const XRAY_GROUP_MAX_MEMBERS = 64;
+
+// A location with the panel's balancer (see balancerProfile in xray-config-import.js).
+// The bridge renames tags and rewires hops by them, so a dangling reference or
+// a duplicate tag would bring down the whole xray process, not just this node.
+function xrayGroupIssue(group) {
+  const members = Array.isArray(group.members) ? group.members : [];
+  if (!members.length || members.length > XRAY_GROUP_MAX_MEMBERS) return { code: "malformed" };
+  const protocols = new Map();
+  for (const member of members) {
+    const tag = member?.tag;
+    const protocol = String(member?.protocol || "").toLowerCase();
+    if (typeof tag !== "string" || !tag || protocols.has(tag)) return { code: "malformed" };
+    if (!XRAY_RAW_PROTOCOLS.has(protocol) && protocol !== "freedom") return { code: "malformed" };
+    protocols.set(tag, protocol);
+  }
+  for (const member of members) {
+    const dialer = member.streamSettings?.sockopt?.dialerProxy || member.proxySettings?.tag;
+    if (dialer && !protocols.has(dialer)) return { code: "malformed" };
+  }
+  const candidates = Array.isArray(group.candidates) ? group.candidates : [];
+  if (!candidates.length || candidates.some(tag => !XRAY_RAW_PROTOCOLS.has(protocols.get(tag)))) {
+    return { code: "malformed" };
+  }
+  if (!candidates.includes(group.primary)) return { code: "malformed" };
+  if (!XRAY_GROUP_STRATEGIES.has(String(group.strategy?.type || "").toLowerCase())) return { code: "malformed" };
+  return null;
+}
 
 function realityRequested(node) {
   const mode = node?.tlsMode || node?.security;
@@ -342,6 +371,9 @@ function computeNodeConfigIssue(node) {
     const protocol = String(outbound?.protocol || "").toLowerCase();
     if (!outbound || typeof outbound !== "object" || !XRAY_RAW_PROTOCOLS.has(protocol)) {
       return { code: "malformed" };
+    }
+    if (node.balancer !== undefined) {
+      return node.balancer && typeof node.balancer === "object" ? xrayGroupIssue(node.balancer) : { code: "malformed" };
     }
     return null;
   }
