@@ -6,6 +6,22 @@ Every release, newest first — the same notes the app shows in its update windo
 
 Все релизы, свежие сверху — те же заметки, что приложение показывает в окне обновления.
 
+## v0.21.0 — 2026-12-05
+
+## English
+
+- Subscriptions that give each location a main server with reserves now show one entry per location instead of a row for every server, and Ninety switches to a reserve on its own when the main server stops responding.
+- Large subscriptions now finish refreshing over a slow connection instead of failing after about a minute, and a manual refresh shows that it is in progress.
+- A failed subscription refresh now keeps the current servers instead of replacing them with the provider's notice entries, and the error says what went wrong.
+- The hint in the routing rule editor no longer shows raw formatting tags.
+
+## Русский
+
+- Подписки, где у каждой локации есть основной сервер и резервные, теперь показывают одну строку на локацию, а не строку на каждый сервер, и Ninety сам переключается на резерв, когда основной сервер перестаёт отвечать.
+- Большие подписки теперь обновляются до конца и на медленном соединении, а не обрываются примерно через минуту, а ручное обновление показывает, что оно идёт.
+- Неудачное обновление подписки теперь оставляет текущие серверы, а не заменяет их служебными записями провайдера, и в ошибке видно, что пошло не так.
+- Подсказка в редакторе правил маршрутизации больше не показывает служебные теги разметки.
+
 ## v0.20.0 — 2026-12-04
 
 ## English
