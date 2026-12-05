@@ -9,6 +9,12 @@ use tokio::net::lookup_host;
 // either not a subscription or a malicious panel, and it must not be swallowed into memory.
 const MAX_BODY_BYTES: usize = 10 * 1024 * 1024;
 const MAX_REDIRECTS: usize = 10;
+// Silence that ends a request: no connection, no headers, or no new body bytes.
+// The "20 seconds" in the subs.err.fetchTimeout/readTimeout texts is this value.
+const FETCH_IDLE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(20);
+// Ceiling for the whole call, redirects included: a slow tunnel may stream a
+// large subscription for a while, but not indefinitely (subs.err.tooSlow).
+const FETCH_TOTAL_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(120);
 
 /// Device headers for panels with a device limit (the Happ standard,
 /// used by Remnawave). Only `hwid` is mandatory, the rest is so that
@@ -349,7 +355,12 @@ fn make_client(
 ) -> Result<reqwest::Client, String> {
     let mut builder = crate::util::direct_client_builder()
         .user_agent(user_agent)
-        .timeout(std::time::Duration::from_secs(20))
+        // Silence ends the request, not slowness: a big JSON subscription streamed
+        // through a slow tunnel used to hit a 20-second limit on the whole download.
+        // The read timeout also covers waiting for the headers; the whole call is
+        // capped by FETCH_TOTAL_TIMEOUT.
+        .connect_timeout(FETCH_IDLE_TIMEOUT)
+        .read_timeout(FETCH_IDLE_TIMEOUT)
         // Redirects are followed manually so every Location is resolved and
         // checked before the next connection. Automatic reqwest redirects
         // cannot provide DNS-rebinding protection for each hop.
@@ -488,6 +499,20 @@ pub fn subscription_hwid(url: String, hwid: String, scoped: bool) -> Result<Stri
 
 #[tauri::command]
 pub async fn fetch_subscription(
+    url: String,
+    proxy: Option<String>,
+    hwid: Option<HwidHeaders>,
+    format: Option<String>,
+) -> Result<SubscriptionInfo, String> {
+    tokio::time::timeout(
+        FETCH_TOTAL_TIMEOUT,
+        fetch_subscription_once(url, proxy, hwid, format),
+    )
+    .await
+    .unwrap_or_else(|_| Err(i18n_error("subs.err.tooSlow")))
+}
+
+async fn fetch_subscription_once(
     url: String,
     proxy: Option<String>,
     hwid: Option<HwidHeaders>,

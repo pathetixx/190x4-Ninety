@@ -190,6 +190,6 @@ test("ошибка загрузки подписки из бэкенда пок�
   };
   await assert.rejects(
     addSubscriptionFromUrl("https://sub.example/list"),
-    (error) => error === "The subscription is larger than 16 MB — this is not a server list",
+    (error) => error.message === "The subscription is larger than 16 MB — this is not a server list",
   );
 });

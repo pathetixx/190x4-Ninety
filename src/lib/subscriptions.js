@@ -24,7 +24,7 @@ import {
   saveSubscriptionsToStore,
   setActiveSubscriptionIdInStore,
 } from "/lib/profile-store.js";
-import { localizedInvoke } from "/lib/backend-errors.js";
+import { localizeBackendText } from "/lib/backend-errors.js";
 
 export { safeDecodeBase64 };
 
@@ -45,8 +45,14 @@ export const XRAY_JSON_RECHECK_MS = 7 * 24 * 60 * 60 * 1000;
 // older rule is rechecked on the next update instead of waiting out the week.
 export const XRAY_JSON_DECISION_VERSION = 3;
 
-const invoke = localizedInvoke(window.__TAURI__?.core?.invoke)
-  ?? (() => Promise.reject(new Error("Tauri invoke недоступен")));
+// The raw command, not localizedInvoke: the error token tells a connection
+// failure from a panel's verdict, and the translated text no longer does.
+const rawInvoke = window.__TAURI__?.core?.invoke;
+
+// Failures where the panel wasn't reached or stopped mid-answer (see
+// describe_fetch_error in subscription.rs). The next attempt may well succeed,
+// so they say nothing about the panel or the formats it serves.
+const TRANSPORT_ERROR_RE = /\[\[subs\.err\.(?:fetch[A-Za-z]+|read[A-Za-z]+|tooSlow|dnsFailed)\b/;
 
 // ── base64 detection (try-and-see) ─────────────────────────
 // No regex checks for "looks like base64". We simply try to decode —
@@ -392,6 +398,31 @@ let subTunnelInTransit = null;
 // true while the tunnel is coming up or going down: there's no proxy yet, but the VPN is already on.
 export function setSubscriptionTunnelTransit(fn) { subTunnelInTransit = fn; }
 
+function transportError(message, cause) {
+  const err = new Error(message, cause ? { cause } : undefined);
+  err.transport = true;
+  return err;
+}
+
+// An attempt that ended without the panel's answer: a connection failure, or a
+// panel that is overloaded right now. Neither is a verdict on the panel.
+function isTransientFetchError(error) {
+  const status = Number(error?.status);
+  return error?.transport === true || status >= 500 || status === 429;
+}
+
+async function invokeFetch(args) {
+  if (typeof rawInvoke !== "function") throw new Error("Tauri invoke недоступен");
+  try {
+    return await rawInvoke("fetch_subscription", args);
+  } catch (failure) {
+    const text = String(failure?.message ?? failure);
+    const err = new Error(localizeBackendText(text));
+    err.transport = TRANSPORT_ERROR_RE.test(text);
+    throw err;
+  }
+}
+
 // The HWID goes only to subscriptions for which the user enabled it:
 // panels without a device limit have no reason to know the device identifier.
 async function fetchInfo(url, { hwid = false, scopedHwid = false, format = null } = {}) {
@@ -402,7 +433,7 @@ async function fetchInfo(url, { hwid = false, scopedHwid = false, format = null 
   if (!proxy && subTunnelInTransit?.()) {
     const options = loadOptions();
     if (options.privacy?.strictTunnel || !options.general?.allowDirectSubscriptionFallback) {
-      throw new Error(t("subs.proxyFallbackDisabled"));
+      throw transportError(t("subs.proxyFallbackDisabled"));
     }
   }
   const headers = hwid ? await hwidHeaders({ scoped: scopedHwid }) : null;
@@ -410,20 +441,25 @@ async function fetchInfo(url, { hwid = false, scopedHwid = false, format = null 
   const extra = format ? { format } : {};
   let info;
   try {
-    info = await invoke("fetch_subscription", { url, proxy, hwid: headers, ...extra });
+    info = await invokeFetch({ url, proxy, hwid: headers, ...extra });
   } catch (e) {
-    if (!proxy) throw e;
+    // Only a connection failure is worth a direct retry: an oversized body, a bad
+    // redirect or URL come out the same way on either path.
+    if (!proxy || !e.transport) throw e;
     const options = loadOptions();
     const allowDirectFallback = !options.privacy?.strictTunnel
       && !!options.general?.allowDirectSubscriptionFallback;
     if (!allowDirectFallback) {
-      throw new Error(t("subs.proxyFallbackDisabled"), { cause: e });
+      // The cause stays in the text: a timeout and a dead tunnel call for different fixes.
+      const reason = String(e.message || "").replace(/[.。]\s*$/u, "");
+      throw transportError(t("subs.tunnelFetchFailed", { reason }), e);
     }
     // The tunnel may have just died — if the user explicitly allowed it, we retry directly.
-    info = await invoke("fetch_subscription", { url, proxy: null, hwid: headers, ...extra });
+    info = await invokeFetch({ url, proxy: null, hwid: headers, ...extra });
   }
   if (info.status >= 400) {
     const err = new Error(`HTTP ${info.status}`);
+    err.status = info.status;
     // 404 is what a panel with the limit enabled answers to a request without a HWID;
     // the error itself carries the hint about it, otherwise it looks like "the panel is down".
     err.hwid = hwidSignal(info, [], { sent: hwid });
@@ -500,8 +536,10 @@ export function preferXrayJson(linkProfiles, jsonProfiles) {
 
 /**
  * Pulls the subscription in the best available format. `state` is the remembered decision
- * {use, checkedAt, v}: while it's fresh, we don't recheck. JSON probe errors
- * aren't fatal — the regular link list stays.
+ * {use, checkedAt, v}: while it's fresh, we don't recheck. A JSON probe the panel
+ * refused keeps the regular link list. A probe that got no answer (connection
+ * failure, overloaded panel) decides nothing: it neither records a "no" nor swaps
+ * a JSON subscription for links that can't reach its servers.
  * @returns {{info: object, parsed: object, xrayJson: {use: boolean, checkedAt: number, v: number}|null}}
  */
 async function fetchRemoteSubscription(url, fetchOptions, state = null, now = Date.now()) {
@@ -517,6 +555,9 @@ async function fetchRemoteSubscription(url, fetchOptions, state = null, now = Da
       const parsed = parseRemoteSubscription(info.body);
       if (parsed.format === "xray" && parsed.profiles.length) return { info, parsed, xrayJson: known };
     } catch (e) {
+      // No answer: the link list would come the same slow way, and if it came, it
+      // would swap the JSON servers for links. The refresh fails, the servers stay.
+      if (isTransientFetchError(e)) throw e;
       console.warn("subscription: xray-json fetch failed, falling back to links", e?.message);
     }
     // JSON is no longer served: we take the link list and decide anew.
@@ -540,6 +581,12 @@ async function fetchRemoteSubscription(url, fetchOptions, state = null, now = Da
       }
     }
   } catch (e) {
+    if (isTransientFetchError(e)) {
+      // A JSON subscription due for its weekly recheck stays on JSON until the panel answers.
+      if (known?.use) throw e;
+      console.warn("subscription: xray-json probe got no answer, deciding next time", e?.message);
+      return { info, parsed, xrayJson: known };
+    }
     console.warn("subscription: xray-json probe failed", e?.message);
   }
   return { info, parsed, xrayJson: checked };

@@ -2678,6 +2678,10 @@ function openSubscriptionMenu(anchor, id, opts) {
       return;
     }
     if (act === "refresh") {
+      // Through a slow tunnel the fetch can take a while: without a sign of life the
+      // click looked lost until the error arrived. The result replaces this toast.
+      const group = `sub-refresh:${id}`;
+      toast(t("subs.refreshing"), "info", 0, { group, connecting: true });
       try {
         // A manual update is also a "try again": we lift the quarantine,
         // otherwise a server disabled after a core refusal can't be brought back by anything except
@@ -2685,11 +2689,11 @@ function openSubscriptionMenu(anchor, id, opts) {
         clearNodeQuarantine();
         const tx = await mutateSource("sub", id, () => refreshSubscription(id), t("conn.applyingSettings"));
         const r = tx.result;
-        toast(t("prof.toastUpdated", { srv: tn("prof.srvN", r.profiles.length) }), "success", 1800);
+        toast(t("prof.toastUpdated", { srv: tn("prof.srvN", r.profiles.length) }), "success", 1800, { group });
         if (r.skipped > 0) toast(t("subs.skippedNote", { n: r.skipped }), "warn", 6000);
         await offerHwidAndReload(id, r.hwidSignal);
       } catch (err) {
-        toast(t("prof.toastErr", { err: err?.message || err }), "error", 2800);
+        toast(t("prof.toastErr", { err: err?.message || err }), "error", 6000, { group });
         await offerHwidAndReload(id, err?.hwid);
       }
       renderProfilesView();
