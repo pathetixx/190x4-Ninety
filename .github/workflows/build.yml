@@ -67,7 +67,7 @@ jobs:
           # a newer toolchain by itself, so the cores' stdlib is exactly this version.
           # The lower bound is set by Xray-core (it requires go 1.27 since v26.9.8); sing-box
           # builds on it since v1.14.1, where h2mux was fixed for 1.27.
-          go-version: '1.27.4'
+          go-version: '1.27.5'
           # The built-in cache keys off a go.sum in this repository, and there is
           # none: the cores are cloned inside the job. Cached below instead.
           cache: false
@@ -109,21 +109,19 @@ jobs:
           # the password/keyboard-interactive/GSSAPI callbacks of x/crypto/ssh. The symbol
           # comes into the binary via tailscale (with_tailscale) and is visible to the audit.
           # GO-2026-6354/6355: the x/crypto/ssh channel handler deadlocks on
-          # a request from the peer — a server DoS. 0.56.0 is the first version with both
-          # fixes; 0.58.0 is the one required by x/net below. The same go get is in
-          # security.yml.
-          go get golang.org/x/crypto@v0.58.0
+          # a request from the peer. Keep the version required by x/net below.
+          go get golang.org/x/crypto@v0.60.0
           # GO-2026-6348 (OOM on fragmented HTTP/2 DATA frames) and GO-2026-6443
           # (a server panic without :authority/Host) in the grpc-go transport; with_grpc
           # pulls them into the binary. 1.83.2 is the first version with both fixes (it also
           # closes GO-2026-6441). The same go get is in security.yml.
           go get google.golang.org/grpc@v1.83.2
-          # GO-2026-6603/6610/6611/6612/6617: HTTP/2 in x/net (the same code as in
-          # net/http of Go 1.27.1 — closed by the Go pin above).
-          # GO-2026-6860/6866: quadratic complexity and an escaping bypass in
-          # x/net/html. 0.62.0 is the first version with all fixes. The same go get
-          # is in security.yml.
-          go get golang.org/x/net@v0.62.0
+          # Keep x/net in sync with the Go standard library fixes for GO-2026-7051 and GO-2026-7052.
+          go get golang.org/x/net@v0.64.0
+          # The pinned sing-box tree still includes older chi and SFTP versions.
+          # GO-2026-6823, GO-2026-6824 and GO-2026-7077 are covered in both workflows.
+          go get github.com/go-chi/chi/v5@v5.5.0
+          go get github.com/pkg/sftp@v1.13.13
           # GO-2026-6865 (a panic on two-block frames in klauspost/compress) and
           # GO-2026-6888 (excess memory when decompressing a crafted stream in
           # andybalholm/brotli). 1.20.2 and 1.2.7 are the first versions with the fixes. The same
@@ -174,7 +172,7 @@ jobs:
           # former downgrade to 1.83.2 is gone. The same go get is in security.yml.
           go get github.com/gorilla/websocket@v1.5.4-0.20240701034025-d67f41855da4
           # The same HTTP/2 vulnerabilities in x/net as in sing-box above.
-          go get golang.org/x/net@v0.62.0
+          go get golang.org/x/net@v0.64.0
           go mod tidy
           for attempt in 1 2 3; do
             if go build -trimpath -ldflags "-s -w -buildid=" -o xray.exe ./main; then
