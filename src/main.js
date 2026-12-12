@@ -4868,18 +4868,25 @@ window.__ninetyUpdateCheck = async () => {
 // still updates immediately. We don't show errors — it's a background task.
 const SUBS_REFRESH_DEFAULT_HOURS = 6;
 async function silentRefreshSubs() {
-  // In strict mode a background request without the tunnel would reveal the real IP to the panel.
-  if (loadOptions().privacy?.strictTunnel && state !== "connected") return;
+  // Bind the entire batch to the original strict session, even if a reconnect
+  // reuses its port. A change to strict mode also invalidates a regular batch.
+  const strict = strictPrivacyRequested();
+  const token = strict ? runtimeIdentity.capture() : null;
+  const stillCurrent = () => strict === strictPrivacyRequested()
+    && (!strict || (state === "connected" && activeStrictPrivacyRuntime && runtimeIdentity.isCurrent(token)));
+  const allowRequest = proxy => stillCurrent() && (!strict || !!proxy);
+  if (!stillCurrent()) return;
   const now = Date.now();
   let refreshed = 0;
   for (const s of loadSubscriptions()) {
+    if (!stillCurrent()) break;
     if (s.autoUpdate === false) continue;
     const hours = Number(s.updateIntervalHours) > 0
       ? Number(s.updateIntervalHours)
       : SUBS_REFRESH_DEFAULT_HOURS;
     if (s.lastUpdate && now - s.lastUpdate < hours * 3600_000) continue;
     try {
-      await mutateSource("sub", s.id, () => refreshSubscription(s.id), t("conn.applyingSettings"));
+      await mutateSource("sub", s.id, () => refreshSubscription(s.id, { allowRequest }), t("conn.applyingSettings"));
       refreshed++;
     } catch (e) {
       console.warn("sub auto-refresh failed", s.id, e);
