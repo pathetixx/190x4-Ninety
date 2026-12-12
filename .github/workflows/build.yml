@@ -173,6 +173,8 @@ jobs:
           go get github.com/gorilla/websocket@v1.5.4-0.20240701034025-d67f41855da4
           # The same HTTP/2 vulnerabilities in x/net as in sing-box above.
           go get golang.org/x/net@v0.64.0
+          # Keep the DTLS dependency of the pinned Xray tree on the patched v3 line.
+          go get github.com/pion/dtls/v3@v3.1.16
           go mod tidy
           for attempt in 1 2 3; do
             if go build -trimpath -ldflags "-s -w -buildid=" -o xray.exe ./main; then
