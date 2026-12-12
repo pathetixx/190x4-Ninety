@@ -42,20 +42,32 @@ export function sourceKey(source) {
 
 const DISPLAY_ONLY_FIELDS = new Set(["name", "title", "remark", "clashTag"]);
 
-function runtimeNodeShape(node) {
+const UNORDERED_XRAY_STRATEGIES = new Set(["leastload", "leastping", "random"]);
+
+function runtimeNodeShape(node, semantic = false) {
   if (!node || typeof node !== "object") return {};
-  return Object.fromEntries(Object.entries(node)
-    .filter(([key, value]) => !DISPLAY_ONLY_FIELDS.has(key) && key !== "id" && value !== undefined));
+  const shape = Object.fromEntries(Object.entries(node)
+    .filter(([key, value]) => !DISPLAY_ONLY_FIELDS.has(key) && key !== "id" && value !== undefined
+      && !(semantic && (key === "raw" || key === "stableId"))));
+  const group = shape.balancer;
+  // Only canonicalize the identity. Keep the panel's order for the bridge,
+  // and treat round-robin order as part of the actual routing policy.
+  if (shape.proto === "xray" && Array.isArray(group?.candidates) && Array.isArray(group.members)
+    && UNORDERED_XRAY_STRATEGIES.has(String(group.strategy?.type).toLowerCase())) {
+    shape.balancer = {
+      ...group,
+      candidates: [...group.candidates].sort(),
+      members: [...group.members].sort((a, b) => a?.tag < b?.tag ? -1 : a?.tag > b?.tag ? 1 : 0),
+    };
+  }
+  return shape;
 }
 
 // Matching nodes between subscription refreshes must not depend on the original
 // link or the service stableId. The panel may change the #name, the order of query
 // parameters or normalize the URL without changing the actually used outbound.
 function semanticNodeShape(node) {
-  if (!node || typeof node !== "object") return {};
-  return Object.fromEntries(Object.entries(node)
-    .filter(([key, value]) => !DISPLAY_ONLY_FIELDS.has(key)
-      && key !== "id" && key !== "raw" && key !== "stableId" && value !== undefined));
+  return runtimeNodeShape(node, true);
 }
 
 // The fingerprint depends only on the node itself and is a hash of its contents.

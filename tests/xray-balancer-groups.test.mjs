@@ -23,9 +23,10 @@ globalThis.window = {
 };
 
 const { parseXrayConfig } = await import("/lib/xray-config-import.js");
-const { buildConfig, needsXrayBridge } = await import("/lib/singbox.js");
+const { buildConfig, needsXrayBridge, nodeTag, strictPrivacyCandidates } = await import("/lib/singbox.js");
 const { nodeConfigIssue } = await import("/lib/node-validation.js");
-const { preferXrayJson } = await import("/lib/subscriptions.js");
+const { preferXrayJson, assignStableNodeIds } = await import("/lib/subscriptions.js");
+const { nodeRuntimeFingerprint, nodeSemanticFingerprint } = await import("/lib/runtime-identity.js");
 const { createStrictPrivacyPolicy } = await import("/lib/strict-privacy-policy.js");
 
 const UUID = "89b3cbba-e6ac-485a-9481-976a0415eab9";
@@ -115,7 +116,7 @@ const allIpHosts = { main: "203.0.113.1", bridge: "203.0.113.2", relay: "203.0.1
 
 test("локация с балансировщиком — один профиль с резервами и транзитными узлами", () => {
   const { profiles, skipped } = parseXrayConfig([location("🇩🇪 Германия")]);
-  assert.equal(skipped, 0);
+  assert.equal(skipped, 1, "the reserve with a missing relay is reported once");
   assert.equal(profiles.length, 1, "одна строка на локацию, как в Happ");
   const [node] = profiles;
   assert.equal(node.proto, "xray");
@@ -145,12 +146,121 @@ test("fallback на direct не становится основным: берё�
   assert.equal(node.host, "bridge.example");
 });
 
+test("import keeps both routed groups and a standalone server without exposing their shared relay", () => {
+  const config = location("EU");
+  config.outbounds = [
+    vless("de1", "de1.example", { dialerProxy: "relay" }),
+    vless("de2", "de2.example"),
+    vless("nl1", "nl1.example", { dialerProxy: "relay" }),
+    vless("nl2", "nl2.example"),
+    hysteria("relay", "relay.example"),
+    vless("solo", "solo.example"),
+  ];
+  config.routing = {
+    balancers: ["de", "nl"].map(tag => ({ tag, selector: [tag] })),
+    rules: [
+      { type: "field", domain: ["full:solo.example"], outboundTag: "solo" },
+      { type: "field", network: "tcp", balancerTag: "de" },
+      { type: "field", network: "udp", balancerTag: "nl" },
+    ],
+  };
+  const { profiles, skipped } = parseXrayConfig(config);
+  assert.equal(skipped, 0);
+  assert.deepEqual(profiles.map(p => p.name), ["EU · de", "EU · nl", "EU · solo"]);
+  assert.deepEqual(profiles.map(p => p.balancer?.candidates), [["de1", "de2"], ["nl1", "nl2"], undefined]);
+  const { xray } = buildConfig({ source: { kind: "sub", nodes: profiles }, mode: "proxy", xray: true });
+  assert.equal(xray.routing.balancers.length, 2);
+  for (const prefix of ["g0", "g1"]) {
+    assert.ok(xray.outbounds.some(o => o.tag === prefix + ".relay"));
+  }
+});
+
+test("invalid reserves, nested endpoints and broken relays are pruned before primary selection", () => {
+  const config = location("DE", { selector: ["proxy"] });
+  const badPrimary = vless("proxy", "bad.example");
+  badPrimary.settings.port = 99999;
+  const badRelay = hysteria("relay", "relay.example");
+  badRelay.settings.port = 0;
+  const nested = vless("proxy-3", "nested.example");
+  nested.settings = { vnext: [{ address: "nested.example", port: 443 }, { address: "other.example", port: -1 }] };
+  config.outbounds = [
+    badPrimary, vless("proxy-1", "one.example"), vless("proxy-2", "two.example"),
+    nested, vless("proxy-4", "via.example", { dialerProxy: "relay" }), badRelay,
+  ];
+  const { profiles, skipped } = parseXrayConfig(config);
+  assert.equal(skipped, 3);
+  assert.equal(profiles.length, 1);
+  assert.equal(profiles[0].host, "one.example");
+  assert.deepEqual(profiles[0].balancer.candidates, ["proxy-1", "proxy-2"]);
+  const corrupted = structuredClone(profiles[0]);
+  corrupted.balancer.members[1].settings.port = 99999;
+  assert.deepEqual(nodeConfigIssue(corrupted), { code: "malformed" });
+});
+
+test("a group keeps IP literals and IDNs but prunes malformed server addresses", () => {
+  const config = location("DE", { selector: ["proxy"] });
+  const valid = ["[2001:db8::1]", "2001:db8::2", "пример.рф", "198.51.100.1"];
+  const invalid = ["host:443", "https://example.org", "user@example.org", "[::1", "bad..example", "198.51.100.999"];
+  config.outbounds = [...valid, ...invalid].map((host, i) => vless("proxy-" + i, host));
+  config.outbounds[0].settings.port = "443";
+  const { profiles, skipped } = parseXrayConfig(config);
+  assert.equal(skipped, invalid.length);
+  const { xray } = buildConfig({ profile: profiles[0], mode: "proxy", xray: true });
+  assert.deepEqual(xray.outbounds.map(o => o.settings.address), ["2001:db8::1", ...valid.slice(1)]);
+  assert.equal(xray.outbounds[0].settings.port, 443);
+  assert.equal(profiles[0].balancer.members[0].settings.port, "443");
+});
+
+test("the last working server retains its relay without probes or a one-server balancer", () => {
+  const config = location("DE", { selector: ["proxy"] });
+  config.outbounds = [
+    vless("proxy", "one.example", { dialerProxy: "relay" }),
+    vless("proxy-2", "", undefined),
+    hysteria("relay", "relay.example"),
+  ];
+  const { profiles, skipped } = parseXrayConfig(config);
+  assert.equal(skipped, 1);
+  assert.equal(profiles.length, 1);
+  const { xray } = buildConfig({ profile: profiles[0], mode: "proxy", xray: true });
+  assert.equal(xray.routing.balancers, undefined);
+  assert.equal(xray.burstObservatory, undefined);
+  assert.equal(xray.routing.rules[0].outboundTag, "g0-proxy");
+  assert.equal(xray.outbounds[0].streamSettings.sockopt.dialerProxy, "g0.relay");
+  assert.equal(xray.outbounds[1].tag, "g0.relay");
+});
+
 test("без балансировщика в маршрутах и с одним годным сервером конфиг раскладывается как раньше", () => {
   const unrouted = parseXrayConfig([location("DE", { routed: false })]).profiles;
   assert.ok(unrouted.length > 1);
   assert.ok(unrouted.every((p) => !p.balancer));
   const single = parseXrayConfig([location("DE", { selector: ["proxy"] })]).profiles;
   assert.ok(single.every((p) => !p.balancer));
+});
+
+test("reordering reserves preserves location identity without changing the order sent to Xray", () => {
+  const original = location("DE");
+  const shuffled = structuredClone(original);
+  [shuffled.outbounds[1], shuffled.outbounds[2]] = [shuffled.outbounds[2], shuffled.outbounds[1]];
+  const old = { ...parseXrayConfig(original).profiles[0], stableId: "previous-id" };
+  const [fresh] = assignStableNodeIds(parseXrayConfig(shuffled).profiles, [old], "sub");
+  assert.equal(fresh.stableId, old.stableId);
+  assert.equal(nodeRuntimeFingerprint(fresh), nodeRuntimeFingerprint(old));
+  assert.deepEqual(fresh.balancer.candidates, ["proxy", "reserve-7", "reserve-3", "bridge"]);
+  const { xray } = buildConfig({ profile: fresh, mode: "proxy", xray: true });
+  assert.equal(xray.outbounds[1].tag, "g0-reserve-7");
+  for (const change of [
+    g => { g.primary = "bridge"; },
+    g => { g.costs["reserve-3"] = 2; },
+    g => { g.members.find(m => m.tag === "hymsk").settings.address = "changed.example"; },
+    g => { g.members[0].settings.id = "changed"; },
+  ]) {
+    const changed = structuredClone(fresh);
+    change(changed.balancer);
+    assert.notEqual(nodeSemanticFingerprint(changed), nodeSemanticFingerprint(old));
+  }
+  for (const config of [original, shuffled]) config.routing.balancers[0].strategy.type = "roundRobin";
+  assert.notEqual(nodeSemanticFingerprint(parseXrayConfig(original).profiles[0]),
+    nodeSemanticFingerprint(parseXrayConfig(shuffled).profiles[0]));
 });
 
 test("ссылка на любой сервер локации покрыта группой при выборе JSON", () => {
@@ -226,14 +336,95 @@ test("битая группа отбраковывается целиком, а 
   assert.deepEqual(broken((g) => { g.members = []; }), { code: "malformed" });
 });
 
-test("строгий режим требует IP у каждого сервера и транзита группы", () => {
-  const strict = (profile) => buildConfig({
+function strict(profile, selectedNodeTag = null) {
+  return buildConfig({
     source: { kind: "single", profile }, mode: "tun", xray: true,
-    runtimePolicy: createStrictPrivacyPolicy({ selectedNodeTag: null }),
+    runtimePolicy: createStrictPrivacyPolicy({ selectedNodeTag }),
   });
-  const [ipOnly] = parseXrayConfig([location("DE", { hosts: allIpHosts })]).profiles;
-  assert.doesNotThrow(() => strict(ipOnly));
-  const [domainRelay] = parseXrayConfig([location("DE", { hosts: { ...allIpHosts, relay: "relay.example" } })]).profiles;
-  assert.equal(domainRelay.host, "203.0.113.1");
-  assert.throws(() => strict(domainRelay), (err) => err?.code === "STRICT_PRIVACY_BOOTSTRAP_UNSAFE");
+}
+
+function pin(profile, tag) {
+  return strictPrivacyCandidates([profile]).find(c => c.value.balancer.primary === tag).tag;
+}
+
+test("strict mode requires a real server and builds only that server and its chain", () => {
+  const config = location("DE", { hosts: allIpHosts });
+  config.routing.balancers[0].strategy.type = "roundRobin";
+  const [node] = parseXrayConfig(config).profiles;
+  const original = structuredClone(node);
+  for (const tag of [null, "proxy", "auto", nodeTag(0, node)]) {
+    assert.throws(() => strict(node, tag), { code: "STRICT_PRIVACY_NODE_REQUIRED" });
+  }
+  assert.throws(() => strict(node, "node-stale"), { code: "STRICT_PRIVACY_NODE_UNAVAILABLE" });
+  const choices = strictPrivacyCandidates([node]);
+  assert.equal(new Set(choices.map(c => c.tag)).size, 4);
+  assert.equal(new Set(choices.map(c => c.value.name)).size, 4);
+  for (const { tag, value } of choices) {
+    const { xray, runtime, config: sb } = strict(node, tag);
+    const target = value.balancer.primary;
+    assert.equal(runtime.pinnedNodeTag, tag);
+    assert.equal(xray.routing.balancers, undefined);
+    assert.equal(xray.burstObservatory, undefined);
+    assert.equal(sb.outbounds.some(o => o.type === "urltest" || o.type === "selector"), false);
+    assert.equal(xray.routing.rules[0].outboundTag, "g0-" + target);
+    assert.equal(xray.outbounds[0].settings.address, target === "bridge" ? allIpHosts.bridge : allIpHosts.main);
+    const hop = { "reserve-3": "hymsk", "reserve-7": "fragment-out" }[target];
+    assert.deepEqual(xray.outbounds.map(o => o.tag), ["g0-" + target, ...(hop ? ["g0." + hop] : [])]);
+    if (hop) assert.equal(xray.outbounds[0].streamSettings.sockopt.dialerProxy, "g0." + hop);
+  }
+  assert.deepEqual(node, original);
+  assert.equal(buildConfig({ profile: node, mode: "proxy", xray: true }).xray.routing.balancers.length, 1);
+});
+
+test("strict bootstrap inspects only the chosen chain and refuses implicit endpoint rotation", () => {
+  const config = location("DE", { hosts: { ...allIpHosts, relay: "relay.example" } });
+  config.outbounds[2].streamSettings.xhttpSettings = { extra: { downloadSettings: { address: "download.example" } } };
+  config.outbounds[4].settings = { vnext: [allIpHosts.bridge, allIpHosts.relay].map(address => ({ address, port: 443 })) };
+  const [node] = parseXrayConfig(config).profiles;
+  assert.doesNotThrow(() => strict(node, pin(node, "proxy")));
+  for (const tag of ["reserve-3", "reserve-7"]) {
+    assert.throws(() => strict(node, pin(node, tag)), { code: "STRICT_PRIVACY_BOOTSTRAP_UNSAFE" });
+  }
+  assert.throws(() => strict(node, pin(node, "bridge")), { code: "STRICT_PRIVACY_NODE_UNAVAILABLE" });
+});
+
+test("a strict pin follows a reordered reserve, never a changed relay with the same tag", () => {
+  const config = location("DE", { hosts: allIpHosts });
+  const parse = () => ({ ...parseXrayConfig(config).profiles[0], id: "local" });
+  const tag = pin(parse(), "reserve-3");
+  [config.outbounds[1], config.outbounds[2]] = [config.outbounds[2], config.outbounds[1]];
+  assert.equal(strict(parse(), tag).xray.outbounds[1].settings.address, allIpHosts.relay);
+  config.outbounds.find(o => o.tag === "hymsk").settings.address = "203.0.113.9";
+  assert.throws(() => strict(parse(), tag), { code: "STRICT_PRIVACY_NODE_UNAVAILABLE" });
+});
+
+test("the strict server list saves a clickable member pin without changing the normal list", async t => {
+  const { getActiveSource, saveProfiles, setActiveProfileId, setActiveKind } = await import("/lib/singbox.js");
+  const { mountProxiesView, nodesFromSource } = await import("/lib/proxies-view.js");
+  const { getRememberedProxySelection } = await import("/lib/proxy-selection.js");
+  const [profile] = parseXrayConfig(location("DE", { hosts: allIpHosts })).profiles;
+  saveProfiles([{ ...profile, id: "single" }]);
+  setActiveProfileId("single");
+  setActiveKind("single");
+  let enabled = false;
+  const handlers = {};
+  const screen = { addEventListener(type, cb) { handlers[type] = cb; } };
+  const previous = globalThis.document;
+  t.after(() => { globalThis.document = previous; });
+  globalThis.document = { querySelector: () => screen, getElementById: () => null, addEventListener() {} };
+  let clicked;
+  mountProxiesView({ isStrictPrivacy: () => enabled, onStrictNodeSelected: tag => { clicked = tag; } });
+  assert.equal(nodesFromSource().length, 1);
+  enabled = true;
+  const rows = nodesFromSource();
+  assert.equal(rows.length, 4);
+  const tag = rows.find(row => row.host === allIpHosts.bridge).clashTag;
+  handlers.click({ target: { closest: s => s === ".prox" ? { dataset: { tag } } : null } });
+  assert.equal(clicked, tag);
+  const source = getActiveSource();
+  assert.equal(getRememberedProxySelection(source, { strict: true }), tag);
+  assert.equal(strict(source.profile, tag).xray.outbounds[0].settings.address, allIpHosts.bridge);
+  enabled = false;
+  assert.equal(getRememberedProxySelection(source), null);
+  assert.equal(nodesFromSource()[0].clashTag, "proxy");
 });

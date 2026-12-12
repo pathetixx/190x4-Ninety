@@ -10,10 +10,13 @@ function loadSelections() {
   return getProxySelectionFromStore();
 }
 
-export function getRememberedProxySelection(source) {
+export function getRememberedProxySelection(source, { strict = false } = {}) {
   const key = selectionSourceKey(source);
   if (!key) return null;
-  const tag = loadSelections()[key];
+  // A strict member pin is not a child of the ordinary location selector.
+  // Fall back to the existing selection until the first explicit strict pick.
+  const selections = loadSelections();
+  const tag = strict ? (selections[`strict:${key}`] ?? selections[key]) : selections[key];
   return typeof tag === "string" && tag ? tag : null;
 }
 
@@ -25,11 +28,11 @@ export function manualProxySelection(source) {
   return tag && tag !== "auto" && tag !== "proxy" ? tag : null;
 }
 
-export function rememberProxySelection(source, tag) {
+export function rememberProxySelection(source, tag, { strict = false } = {}) {
   const key = selectionSourceKey(source);
   if (!key || typeof tag !== "string" || !tag) return false;
   const selections = loadSelections();
-  selections[key] = tag;
+  selections[strict ? `strict:${key}` : key] = tag;
   saveProxySelectionToStore(selections);
   try { window.dispatchEvent(new CustomEvent("ninety:proxy-selection-saved")); } catch {}
   return true;
