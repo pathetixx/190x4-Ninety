@@ -4361,10 +4361,18 @@ async function autostartNetworkRuntime() {
       })(),
     });
     const autoconnect = launchAutoconnect || settingAutoconnect;
-    // TUN without rights: we don't show a UAC window for a single launch setting —
-    // this session connects via the system proxy.
-    if (settingAutoconnect && getMode() === "tun" && !(await invoke("is_elevated"))) {
+    // Both an unelevated manual launch and a declined UAC prompt can use
+    // the session fallback only when the user has not required strict TUN.
+    const fallbackToSystemProxy = () => {
+      if (strictPrivacyRequested()) {
+        toast(t("privacyToast.enableCancelled"), "warn", 6000, { group: "conn" });
+        return false;
+      }
       setSessionMode("systemProxy");
+      return true;
+    };
+    if (settingAutoconnect && getMode() === "tun" && !(await invoke("is_elevated"))) {
+      if (!fallbackToSystemProxy()) return;
       toast(t("elev.tunSkippedOnStart"), "warn", 6000, { group: "conn" });
     }
     const mode = getMode();
@@ -4394,7 +4402,7 @@ async function autostartNetworkRuntime() {
       // "won't connect". We drop down to a mode that works without rights.
       // Only for this session: the refusal applied to one launch, not to choosing TUN.
       if (tunWanted && getMode() === "tun") {
-        setSessionMode("systemProxy");
+        if (!fallbackToSystemProxy()) return;
         console.warn("elevation refused: autostart falls back to system proxy");
         toast(t("elev.tunCancelled"), "warn", 6000, { group: "conn" });
       }

@@ -66,6 +66,9 @@ export function createKillSwitchController(deps = {}) {
     try {
       const opts = options();
       const currentMode = policyMode || mode();
+      // A stale session override must never turn a strict arm into a
+      // successful disarm. Explicit disconnect still releases the lease.
+      if (wanted && opts.privacy?.strictTunnel && currentMode !== "tun") return false;
       const strictTunnel = !!opts.privacy?.strictTunnel && currentMode === "tun";
       const ordinaryKillSwitch = !!opts.general?.killSwitch && currentMode !== "tun";
       if (!wanted && preserveDisconnected) {
