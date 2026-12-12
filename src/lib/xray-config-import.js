@@ -592,8 +592,35 @@ export function xrayGroupServers(node) {
   if (!group || !Array.isArray(group.members)) return [];
   const candidates = new Set(Array.isArray(group.candidates) ? group.candidates : []);
   return group.members.filter(m => isPlainObject(m) && candidates.has(m.tag)).flatMap((outbound) => {
-    const { host, port } = rawEndpoint(outbound.settings);
-    return host ? [{ proto: "xray", host: bareHost(host), port: Number(port), outbound }] : [];
+    const [endpoint] = xrayEndpoints(outbound);
+    return endpoint ? [{ proto: "xray", host: bareHost(endpoint.address), port: Number(endpoint.port), outbound }] : [];
+  });
+}
+
+// Each strict choice contains one server and only the hops it actually uses.
+// Number the primary first, then reserves in tag order so a panel reorder
+// cannot swap two otherwise identical rows. Never edit the stored group.
+export function xrayGroupPaths(node) {
+  const group = node.balancer;
+  const byTag = new Map(group.members.map(member => [member.tag, member]));
+  const order = [group.primary, ...group.candidates.filter(tag => tag !== group.primary).sort()];
+  return order.map((tag, index) => {
+    const outbound = byTag.get(tag);
+    const [endpoint] = xrayEndpoints(outbound);
+    return {
+      ...node,
+      name: `${node.name || node.host} · ${index + 1}`,
+      label: memberLabel(outbound),
+      host: bareHost(endpoint.address),
+      port: Number(endpoint.port),
+      outbound,
+      balancer: {
+        strategy: group.strategy,
+        primary: tag,
+        candidates: [tag],
+        members: xrayChain(outbound, byTag),
+      },
+    };
   });
 }
 

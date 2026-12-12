@@ -5,6 +5,8 @@ import { DEFAULT_OPTIONS } from "/lib/options.js";
 import { t } from "/lib/i18n/index.js";
 import { uid } from "/lib/uid.js";
 import { hashRuntimeValue, stableNodeId } from "/lib/runtime-identity.js";
+import { xrayGroupPaths } from "/lib/xray-config-import.js";
+import { xrayEndpoints } from "/lib/xray-group.js";
 import {
   resolveRuntimePrivacyPolicy,
   selectStrictPrivacyCandidate,
@@ -1600,6 +1602,48 @@ export function isXrayGroup(node) {
   return profileProto(node) === "xray" && Array.isArray(node?.balancer?.members);
 }
 
+// The list, connection preflight and snapshot adoption must agree on what
+// the user pinned. A location tag alone never authorizes one of its reserves.
+const strictGroupChoices = new WeakMap();
+
+export function strictPrivacyCandidates(nodes) {
+  return nodes.flatMap((node, index) => {
+    const parent = nodeTag(index, node);
+    if (!isXrayGroup(node)) return [{ tag: parent, value: node }];
+    if (nodeConfigIssue(node)) return [];
+    if (node.balancer.candidates.length === 1) return [{ tag: parent, value: node }];
+    const cached = strictGroupChoices.get(node);
+    if (cached) return cached;
+    const choices = xrayGroupPaths(node).map(value => ({
+      tag: `node-${hashRuntimeValue({ parent, chain: value.balancer.members })}`,
+      value,
+    }));
+    strictGroupChoices.set(node, choices);
+    return choices;
+  });
+}
+
+// Both the tray and the Servers screen expose exactly these choices.
+export function selectableServers(source, strict) {
+  const nodes = source?.kind === "sub" ? source.nodes || [] : source?.profile ? [source.profile] : [];
+  if (strict) return strictPrivacyCandidates(nodes);
+  return nodes.map((value, i) => ({ value, tag: nodes.length >= 2 ? nodeTag(i, value) : "proxy" }));
+}
+
+export function selectStrictPrivacyNode(nodes, tag) {
+  const choices = strictPrivacyCandidates(nodes);
+  const locationOnly = choices.length > 1 && (tag === "proxy" || nodes.some((node, index) =>
+    isXrayGroup(node) && node.balancer.candidates?.length > 1 && nodeTag(index, node) === tag));
+  const selected = selectStrictPrivacyCandidate(choices, locationOnly ? null : tag);
+  // Xray may rotate between destinations inside a single outbound too.
+  if (isXrayGroup(selected.value)
+    && selected.value.balancer.members.some(member => xrayEndpoints(member).length > 1)) {
+    throw new StrictPrivacyPolicyError("STRICT_PRIVACY_NODE_UNAVAILABLE", t("privacyToast.nodeUnavailable"));
+  }
+  assertStrictBootstrapSafe(selected.value);
+  return selected;
+}
+
 const escapeRegExp = (value) => String(value).replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
 function xrayGroupBridge(node, idx) {
@@ -1665,11 +1709,11 @@ function groupObservatory(groups, testUrl) {
 // Every address a node's xray dials by itself (for the strict mode bootstrap check).
 function xrayDialedHosts(node) {
   const hosts = [node?.host];
-  for (const member of isXrayGroup(node) ? node.balancer.members : []) {
-    const settings = member?.settings || {};
-    if (settings.address) hosts.push(settings.address);
-    for (const entry of [...(settings.vnext || []), ...(settings.servers || [])]) {
-      if (entry?.address) hosts.push(entry.address);
+  for (const member of isXrayGroup(node) ? node.balancer.members : [node.outbound]) {
+    for (const endpoint of xrayEndpoints(member)) hosts.push(endpoint.address);
+    const stream = member?.streamSettings;
+    for (const settings of [stream?.xhttpSettings, stream?.splithttpSettings]) {
+      hosts.push(settings?.downloadSettings?.address, settings?.extra?.downloadSettings?.address);
     }
   }
   return hosts.map(host => String(host || "")).filter(Boolean);
@@ -1747,13 +1791,9 @@ export function buildConfig({
   }
   let pinnedNodeTag = null;
   if (runtime.strictPrivacy && nodes.length) {
-    const selected = selectStrictPrivacyCandidate(
-      nodes.map((node, index) => ({ tag: nodeTag(index, node), value: node })),
-      runtime.selectedNodeTag,
-    );
+    const selected = selectStrictPrivacyNode(nodes, runtime.selectedNodeTag);
     nodes = [selected.value];
     pinnedNodeTag = selected.tag;
-    assertStrictBootstrapSafe(selected.value);
   }
 
   const protectedOutbound = warpEndpoint ? "warp" : "proxy";

@@ -6,7 +6,7 @@ import {
   pickSelectorNow, pickEffectiveNode,
   lastDelay, gradeDelay,
 } from "/lib/clash-api.js";
-import { getActiveSource, nodeTag } from "/lib/singbox.js";
+import { getActiveSource, selectableServers } from "/lib/singbox.js";
 import { FLAGS_BASE, flagIsoFromName, stripFlag } from "/lib/flags.js";
 import { escapeHtml, escapeAttr } from "/lib/esc.js";
 import { isContextMenuKey, openPMenu } from "/lib/pmenu.js";
@@ -53,7 +53,7 @@ function strictPrivacyEnabled() {
 }
 
 function strictSelectedTag(nodes) {
-  const remembered = getRememberedProxySelection(getActiveSource());
+  const remembered = getRememberedProxySelection(getActiveSource(), { strict: true });
   if (nodes.length === 1) {
     const onlyTag = nodes[0]?.clashTag || null;
     // A new single-node subscription is safely selected on its own. But if the source
@@ -109,15 +109,8 @@ function attachFlagFallbacks(root) {
 
 // ── subscription node list → nodes with clash tags ──────────────
 export function nodesFromSource() {
-  const src = getActiveSource();
-  if (!src) return [];
-  const raw = src.kind === "sub" ? src.nodes : [src.profile];
-  // We don't filter nodes: transports the core can't handle itself are served by the app
-  // with a separate core on a local bridge — in the list they're full-fledged.
-  return raw.map((n, i) => ({
-    ...n,
-    clashTag: raw.length >= 2 ? nodeTag(i, n) : "proxy",
-  }));
+  return selectableServers(getActiveSource(), strictPrivacyEnabled())
+    .map(({ tag, value }) => ({ ...value, clashTag: tag }));
 }
 
 function proxyType(proxy) {
@@ -977,7 +970,7 @@ async function handleNodeClick(card, onToast) {
   if (strictPrivacyEnabled()) {
     const node = nodes.find((candidate) => candidate.clashTag === tag);
     if (!node) return;
-    rememberProxySelection(getActiveSource(), tag);
+    rememberProxySelection(getActiveSource(), tag, { strict: true });
     optimisticActiveTag = null;
     optimisticUntilTs = 0;
     renderStrict(nodes);
