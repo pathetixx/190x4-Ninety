@@ -27,6 +27,19 @@ test("выбранный сервер хранится отдельно для �
   assert.equal(selectionSourceKey(first), "sub:first");
 });
 
+test("strict member pins survive ordinary selector resets and keep the original location choice", () => {
+  installStorage();
+  const source = { kind: "sub", subscription: { id: "grouped" } };
+  const strict = { strict: true };
+  rememberProxySelection(source, "node-location");
+  assert.equal(getRememberedProxySelection(source, strict), "node-location");
+  rememberProxySelection(source, "node-member", strict);
+  assert.equal(getRememberedProxySelection(source), "node-location");
+  rememberProxySelection(source, "auto");
+  assert.equal(getRememberedProxySelection(source, strict), "node-member");
+  assert.equal(manualProxySelection(source), null);
+});
+
 test("ручным считается только выбор конкретного сервера", () => {
   installStorage();
   const source = { kind: "sub", subscription: { id: "manual" } };

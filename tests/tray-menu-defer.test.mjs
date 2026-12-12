@@ -17,6 +17,7 @@ function makeStorage() {
 }
 
 const calls = [];
+const events = new Map();
 let outcome = { applied: true };
 
 globalThis.localStorage = makeStorage();
@@ -29,7 +30,7 @@ globalThis.window = {
         return null;
       },
     },
-    event: { listen: async () => () => {} },
+    event: { listen: async (name, handler) => { events.set(name, handler); return () => {}; } },
   },
 };
 
@@ -73,4 +74,36 @@ test("отложенная пересборка не считается прим
   const settled = menuCalls();
   await syncTrayMenu();
   assert.equal(menuCalls(), settled, "после успешного применения дедуп снова работает");
+});
+
+test("the strict tray offers individual servers even for a single grouped profile", async () => {
+  const { getActiveSource, saveProfiles, setActiveProfileId, setActiveKind, strictPrivacyCandidates } =
+    await import("/lib/singbox.js");
+  const { parseXrayConfig } = await import("/lib/xray-config-import.js");
+  const [profile] = parseXrayConfig({
+    remarks: "DE",
+    outbounds: [1, 2].map(n => ({
+      tag: "de" + n, protocol: "trojan", settings: { address: "203.0.113." + n, port: 443, password: "example" },
+    })),
+    routing: { balancers: [{ tag: "location", selector: ["de"] }], rules: [{ balancerTag: "location" }] },
+  }).profiles;
+  saveProfiles([{ ...profile, id: "grouped" }]);
+  setActiveProfileId("grouped");
+  setActiveKind("single");
+  const choices = strictPrivacyCandidates([getActiveSource().profile]);
+  let strict = true;
+  let switches = 0;
+  initTray({
+    ...ctx, getState: () => "connected", getEffectiveTag: () => choices[1].tag,
+    isStrictPrivacy: () => strict, onServerSelected: () => { switches++; },
+  });
+  const menu = () => calls.filter(c => c.cmd === "set_tray_menu").at(-1).args.payload.servers;
+  await syncTrayMenu();
+  assert.deepEqual(menu().flat.map(row => row.id), choices.map(choice => choice.tag));
+  assert.equal(menu().current.id, choices[1].tag);
+  strict = false;
+  await syncTrayMenu();
+  assert.equal(menu().total, 0);
+  await events.get("tray:select-server")({ payload: choices[0].tag });
+  assert.equal(switches, 0, "a stale menu cannot change the active route");
 });

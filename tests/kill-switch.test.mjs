@@ -110,6 +110,22 @@ test("неподтверждённый killswitch_active не считается
   assert.equal(await controller.apply(true), false);
 });
 
+test("strict startup rejects a proxy override without disarming the existing guard", async () => {
+  for (const mode of ["proxy", "systemProxy"]) {
+    const calls = [];
+    const controller = createKillSwitchController({
+      invoke: async command => { calls.push(command); },
+      loadOptions: () => ({ privacy: { strictTunnel: true }, general: { killSwitch: false } }),
+      getMode: () => mode,
+    });
+    assert.equal(await controller.apply(true, { phase: "preconnect" }), false);
+    assert.equal(await controller.apply(true), false);
+    assert.deepEqual(calls, []);
+    assert.equal(await controller.apply(false), true);
+    assert.deepEqual(calls, ["killswitch_disarm"]);
+  }
+});
+
 test("строгий TUN ставит fail-closed заслон до старта и привязывается к интерфейсу после", async () => {
   const calls = [];
   let active = false;

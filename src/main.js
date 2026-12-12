@@ -13,6 +13,7 @@ import {
   setActiveKind,
   getActiveSource,
   nodeTag,
+  selectStrictPrivacyNode,
   subscriptionSource,
 } from "/lib/singbox.js";
 import {
@@ -111,10 +112,7 @@ import { getRememberedProxySelection, manualProxySelection, rememberProxySelecti
 import { disableSystemProxy, enableSystemProxy } from "/lib/system-proxy-runtime.js";
 import { startupConnectRequested, startupRuntimePlan } from "/lib/startup-runtime-policy.js";
 import { persistDpiIntentForRelaunch } from "/lib/dpi-elevation-intent.js";
-import {
-  prepareStrictPrivacyRuntime,
-  selectStrictPrivacyCandidate,
-} from "/lib/strict-privacy-policy.js";
+import { prepareStrictPrivacyRuntime } from "/lib/strict-privacy-policy.js";
 import {
   clearStrictTunnelPreviousMode,
   readStrictTunnelPreviousMode,
@@ -781,6 +779,7 @@ mountProxiesView({
       reconnectForSourceChange(t("conn.applyingSettings"));
       toast(t("conn.applyingSettings"), "info", 1800);
     } else {
+      updateHomeReady();
       toast(t("conn.serverSwitched"), "success", 1400);
     }
   },
@@ -2889,9 +2888,10 @@ const homeReadyMode = document.getElementById("home-ready-mode");
 // until this flag we don't touch the line, otherwise accessing them would fail in the dead zone.
 let homeReadyBooted = false;
 function readyTarget() {
-  if (currentEffectiveNode) return currentEffectiveNode;
   const src = activeDisplaySource();
   if (!src) return null;
+  if (strictPrivacyRequested()) return strictSelectionFor(src)?.value || null;
+  if (currentEffectiveNode) return currentEffectiveNode;
   if (src.kind !== "sub") return src.profile || null;
   if ((src.nodes?.length || 0) === 1) return src.nodes[0];
   const tag = getRememberedProxySelection(src);
@@ -3531,25 +3531,38 @@ initTray({
   },
 });
 
-function runtimeSnapshotMatchesExpected(snapshot, source = activeDisplaySource()) {
+function showStrictSelectionError(error) {
+  if (error?.code === "STRICT_PRIVACY_NODE_REQUIRED") {
+    toast(t("privacyToast.nodeRequired"), "warn", 6000);
+  } else if (error?.code === "STRICT_PRIVACY_NODE_UNAVAILABLE") {
+    toast(t("privacyToast.nodeUnavailable"), "error", 6000);
+  } else if (error?.code === "STRICT_PRIVACY_BOOTSTRAP_UNSAFE") {
+    toast(t("privacyToast.nodeUnavailable"), "error", 7500, {
+      desc: t("privacyToast.bootstrapUnsafe"),
+    });
+  } else {
+    return false;
+  }
+  switchView("proxies");
+  return true;
+}
+
+function strictSelectionFor(source, { showError = false } = {}) {
+  const nodes = source?.kind === "sub" ? source.nodes || []
+    : source?.kind === "single" && source.profile ? [source.profile] : [];
+  try {
+    return selectStrictPrivacyNode(nodes, getRememberedProxySelection(source, { strict: true }));
+  } catch (error) {
+    if (showError && !showStrictSelectionError(error)) throw error;
+    return null;
+  }
+}
+
+function runtimeSnapshotMatchesExpected(snapshot, source = activeDisplaySource(),
+  pinned = snapshot?.strictPrivacy ? strictSelectionFor(source) : null) {
   const options = loadOptions();
   const strictPrivacyExpected = !!options.privacy?.strictTunnel;
-  let expectedPinnedNodeTag = null;
-  if (strictPrivacyExpected) {
-    const nodes = source?.kind === "sub"
-      ? (source.nodes || [])
-      : source?.kind === "single" && source.profile
-        ? [source.profile]
-        : [];
-    try {
-      expectedPinnedNodeTag = selectStrictPrivacyCandidate(
-        nodes.map((node, index) => ({ tag: nodeTag(index, node), value: node })),
-        getRememberedProxySelection(source),
-      ).tag;
-    } catch {
-      return false;
-    }
-  }
+  if (strictPrivacyExpected && !pinned) return false;
   const killSwitchExpected = strictPrivacyExpected
     || (!!options.general?.killSwitch && getMode() !== "tun");
   return !!snapshot?.running
@@ -3560,7 +3573,7 @@ function runtimeSnapshotMatchesExpected(snapshot, source = activeDisplaySource()
     && snapshot.strictPrivacy === strictPrivacyExpected
     && typeof snapshot.controlEndpoint?.address === "string"
     && (strictPrivacyExpected || typeof snapshot.probeProxyEndpoint?.address === "string")
-    && (!strictPrivacyExpected || snapshot.pinnedNodeTag === expectedPinnedNodeTag)
+    && (!strictPrivacyExpected || snapshot.pinnedNodeTag === pinned.tag)
     && runtimeSnapshotReadyForMode(snapshot, getMode())
     && (killSwitchExpected
       ? snapshot.killSwitchActive === true
@@ -3573,11 +3586,16 @@ function finalizeConnected(snapshot, {
   token,
 } = {}) {
   if (!isCurrentNetworkIntent(epoch, "connected")) return false;
-  if (!runtimeSnapshotMatchesExpected(snapshot, source)) return false;
+  const pinned = snapshot?.strictPrivacy ? strictSelectionFor(source) : null;
+  if (!runtimeSnapshotMatchesExpected(snapshot, source, pinned)) return false;
   if (token && !runtimeIdentity.isCurrent(token)) return false;
   runtimeIdentity.adopt(snapshot, { source });
   runtimeSnapshotCache = snapshot;
   activeStrictPrivacyRuntime = snapshot.strictPrivacy === true;
+  if (pinned) {
+    currentEffectiveNode = pinned.value;
+    currentEffectiveTag = pinned.tag;
+  }
   strictFailClosedLatched = snapshot.strictPrivacy === true;
   ordinaryFailClosedLatched = snapshot.strictPrivacy !== true
     && !!loadOptions().general?.killSwitch
@@ -3647,10 +3665,15 @@ async function connectNetwork({ epoch = networkIntentEpoch, operationToken = nul
     const savedOptions = loadOptions();
     const strictPrivacy = !!savedOptions.privacy?.strictTunnel;
     const runtimeSource = src || activeDisplaySource();
+    const warpOnly = !strictPrivacy && !src && warpOnlyEnabled();
+    if (!src && !warpOnly) { toast(t("conn.needSource"), "error"); return false; }
+    // Ask for a concrete server before arming a new guard or allocating ports.
+    const pinned = strictPrivacy ? strictSelectionFor(runtimeSource, { showError: true }) : null;
+    if (strictPrivacy && !pinned) return false;
     const preparedRuntime = strictPrivacy
       ? prepareStrictPrivacyRuntime({
           options: savedOptions,
-          selectedNodeTag: getRememberedProxySelection(runtimeSource),
+          selectedNodeTag: pinned.tag,
         })
       : {
           mode: getMode(),
@@ -3658,8 +3681,6 @@ async function connectNetwork({ epoch = networkIntentEpoch, operationToken = nul
           runtimePolicy: null,
         };
     const { mode, options, runtimePolicy } = preparedRuntime;
-    const warpOnly = !strictPrivacy && !src && warpOnlyEnabled();
-    if (!src && !warpOnly) { toast(t("conn.needSource"), "error"); return false; }
     // Ownership of the attempt is captured BEFORE the first await: the DNS/WARP/port preflight
     // no longer leaves state=idle, so a second click cancels this attempt
     // rather than starting a parallel start_singbox.
@@ -3714,7 +3735,8 @@ async function connectNetwork({ epoch = networkIntentEpoch, operationToken = nul
       // A planning error doesn't block the start: the builder falls back to the static
       // defaults, and a busy port is caught by fail-fast in start_singbox.
       let bridgePorts = null;
-      const needs = bridgeNeeds(src ? (src.kind === "sub" ? src.nodes : [src.profile]) : []);
+      const sourceNodes = src?.kind === "sub" ? src.nodes : src?.profile ? [src.profile] : [];
+      const needs = bridgeNeeds(pinned ? [pinned.value] : sourceNodes);
       if (needs.xray || needs.naive || needs.trusttunnel) {
         try { bridgePorts = await invoke("plan_bridge_ports", { needs }); }
         catch (e) { console.warn("plan_bridge_ports failed", e); }
@@ -3762,7 +3784,7 @@ async function connectNetwork({ epoch = networkIntentEpoch, operationToken = nul
       // the first TLS/VLESS handshake to the server: that's exactly what winws2 could
       // mangle, and the symptom looked like "the first connect doesn't come up".
       // We don't consider the error fatal: DPI bypass may be off altogether.
-      try { await excludeVpnNode(activeNodeForDisplay()?.host); } catch {}
+      try { await excludeVpnNode((pinned?.value || activeNodeForDisplay())?.host); } catch {}
       if (!isCurrentNetworkIntent(epoch, "connected") || !connectAttempts.isCurrent(attemptEpoch) || state !== "connecting") return false;
       let runtimeToken = runtimeIdentity.begin({
         source: runtimeSource, mode: runtimeInfo.mode, configJson,
@@ -3821,13 +3843,7 @@ async function connectNetwork({ epoch = networkIntentEpoch, operationToken = nul
       }
       const topology = topologyReadiness.topology;
       connectStage = "selection";
-      if (runtimeInfo.strictPrivacy) {
-        const pinned = runtimeSource?.kind === "sub"
-          ? runtimeSource.nodes?.find((node, index) => nodeTag(index, node) === runtimeInfo.pinnedNodeTag)
-          : runtimeSource?.profile;
-        currentEffectiveNode = pinned || null;
-        currentEffectiveTag = runtimeInfo.pinnedNodeTag;
-      } else {
+      if (!runtimeInfo.strictPrivacy) {
         const restoredSelection = await restoreRememberedProxySelection({
           source: runtimeSource,
           topology,
@@ -4015,18 +4031,7 @@ async function connectNetwork({ epoch = networkIntentEpoch, operationToken = nul
         });
         return false;
       }
-      if (e?.code === "STRICT_PRIVACY_NODE_REQUIRED") {
-        toast(t("privacyToast.nodeRequired"), "warn", 6000);
-        switchView("proxies");
-      } else if (e?.code === "STRICT_PRIVACY_NODE_UNAVAILABLE") {
-        toast(t("privacyToast.nodeUnavailable"), "error", 6000);
-        switchView("proxies");
-      } else if (e?.code === "STRICT_PRIVACY_BOOTSTRAP_UNSAFE") {
-        toast(t("privacyToast.nodeUnavailable"), "error", 7500, {
-          desc: t("privacyToast.bootstrapUnsafe"),
-        });
-        switchView("proxies");
-      } else {
+      if (!showStrictSelectionError(e)) {
         toast(t("conn.startFail"), "error", 4500, { desc: t("conn.startFailDesc") });
         switchView("logs");
       }
@@ -4361,10 +4366,18 @@ async function autostartNetworkRuntime() {
       })(),
     });
     const autoconnect = launchAutoconnect || settingAutoconnect;
-    // TUN without rights: we don't show a UAC window for a single launch setting —
-    // this session connects via the system proxy.
-    if (settingAutoconnect && getMode() === "tun" && !(await invoke("is_elevated"))) {
+    // Both an unelevated manual launch and a declined UAC prompt can use
+    // the session fallback only when the user has not required strict TUN.
+    const fallbackToSystemProxy = () => {
+      if (strictPrivacyRequested()) {
+        toast(t("privacyToast.enableCancelled"), "warn", 6000, { group: "conn" });
+        return false;
+      }
       setSessionMode("systemProxy");
+      return true;
+    };
+    if (settingAutoconnect && getMode() === "tun" && !(await invoke("is_elevated"))) {
+      if (!fallbackToSystemProxy()) return;
       toast(t("elev.tunSkippedOnStart"), "warn", 6000, { group: "conn" });
     }
     const mode = getMode();
@@ -4394,7 +4407,7 @@ async function autostartNetworkRuntime() {
       // "won't connect". We drop down to a mode that works without rights.
       // Only for this session: the refusal applied to one launch, not to choosing TUN.
       if (tunWanted && getMode() === "tun") {
-        setSessionMode("systemProxy");
+        if (!fallbackToSystemProxy()) return;
         console.warn("elevation refused: autostart falls back to system proxy");
         toast(t("elev.tunCancelled"), "warn", 6000, { group: "conn" });
       }
@@ -4868,18 +4881,25 @@ window.__ninetyUpdateCheck = async () => {
 // still updates immediately. We don't show errors — it's a background task.
 const SUBS_REFRESH_DEFAULT_HOURS = 6;
 async function silentRefreshSubs() {
-  // In strict mode a background request without the tunnel would reveal the real IP to the panel.
-  if (loadOptions().privacy?.strictTunnel && state !== "connected") return;
+  // Bind the entire batch to the original strict session, even if a reconnect
+  // reuses its port. A change to strict mode also invalidates a regular batch.
+  const strict = strictPrivacyRequested();
+  const token = strict ? runtimeIdentity.capture() : null;
+  const stillCurrent = () => strict === strictPrivacyRequested()
+    && (!strict || (state === "connected" && activeStrictPrivacyRuntime && runtimeIdentity.isCurrent(token)));
+  const allowRequest = proxy => stillCurrent() && (!strict || !!proxy);
+  if (!stillCurrent()) return;
   const now = Date.now();
   let refreshed = 0;
   for (const s of loadSubscriptions()) {
+    if (!stillCurrent()) break;
     if (s.autoUpdate === false) continue;
     const hours = Number(s.updateIntervalHours) > 0
       ? Number(s.updateIntervalHours)
       : SUBS_REFRESH_DEFAULT_HOURS;
     if (s.lastUpdate && now - s.lastUpdate < hours * 3600_000) continue;
     try {
-      await mutateSource("sub", s.id, () => refreshSubscription(s.id), t("conn.applyingSettings"));
+      await mutateSource("sub", s.id, () => refreshSubscription(s.id, { allowRequest }), t("conn.applyingSettings"));
       refreshed++;
     } catch (e) {
       console.warn("sub auto-refresh failed", s.id, e);
