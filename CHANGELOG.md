@@ -6,6 +6,30 @@ Every release, newest first — the same notes the app shows in its update windo
 
 Все релизы, свежие сверху — те же заметки, что приложение показывает в окне обновления.
 
+## v0.22.0 — 2026-12-12
+
+## English
+
+- With Strict tunnel on, you can pin a specific server within a location from the Servers screen or the tray menu, and Ninety won’t switch to a backup automatically.
+- Ninety saves your Strict tunnel choice separately from your usual server selection.
+- If the VPN disconnects or reconnects in Strict tunnel mode, Ninety stops the background subscription refresh so it won’t send requests outside the tunnel.
+- If administrator access is unavailable at startup, Ninety skips automatic connection and keeps Strict tunnel selected.
+- Ninety now imports multiple locations and individual servers from one Xray configuration, skipping backup servers with invalid addresses or ports.
+- For locations that choose a server by latency or load, reordering backup servers no longer resets your selection to Auto.
+- Automatic settings backups resume after an update even when TUN mode has paused DPI bypass.
+- This update includes security fixes for Ninety and its VPN engines.
+
+## Русский
+
+- В строгом туннеле можно закрепить конкретный сервер локации на экране «Серверы» или в меню трея, и Ninety не будет автоматически переключаться на резервный.
+- Ninety запоминает выбор для строгого туннеля отдельно от выбора сервера в обычном режиме.
+- Если в строгом режиме VPN отключается или переподключается, Ninety останавливает фоновое обновление подписок, чтобы запросы не ушли в обход туннеля.
+- Если при запуске нет прав администратора, Ninety пропускает автоподключение и сохраняет выбранный режим «Строгий туннель».
+- Ninety теперь импортирует несколько локаций и отдельные серверы из одного файла Xray, пропуская резервные серверы с неверным адресом или портом.
+- В локациях с выбором сервера по задержке или нагрузке перестановка резервных серверов больше не сбрасывает ваш выбор на «Авто».
+- После обновления резервное копирование настроек возобновляется, даже если в режиме TUN приостановлен обход DPI.
+- Обновление включает исправления безопасности для Ninety и его сетевых движков.
+
 ## v0.21.0 — 2026-12-05
 
 ## English
