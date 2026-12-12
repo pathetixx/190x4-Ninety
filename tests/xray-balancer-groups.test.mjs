@@ -25,7 +25,8 @@ globalThis.window = {
 const { parseXrayConfig } = await import("/lib/xray-config-import.js");
 const { buildConfig, needsXrayBridge } = await import("/lib/singbox.js");
 const { nodeConfigIssue } = await import("/lib/node-validation.js");
-const { preferXrayJson } = await import("/lib/subscriptions.js");
+const { preferXrayJson, assignStableNodeIds } = await import("/lib/subscriptions.js");
+const { nodeRuntimeFingerprint, nodeSemanticFingerprint } = await import("/lib/runtime-identity.js");
 const { createStrictPrivacyPolicy } = await import("/lib/strict-privacy-policy.js");
 
 const UUID = "89b3cbba-e6ac-485a-9481-976a0415eab9";
@@ -220,6 +221,32 @@ test("без балансировщика в маршрутах и с одним
   assert.ok(unrouted.every((p) => !p.balancer));
   const single = parseXrayConfig([location("DE", { selector: ["proxy"] })]).profiles;
   assert.ok(single.every((p) => !p.balancer));
+});
+
+test("reordering reserves preserves location identity without changing the order sent to Xray", () => {
+  const original = location("DE");
+  const shuffled = structuredClone(original);
+  [shuffled.outbounds[1], shuffled.outbounds[2]] = [shuffled.outbounds[2], shuffled.outbounds[1]];
+  const old = { ...parseXrayConfig(original).profiles[0], stableId: "previous-id" };
+  const [fresh] = assignStableNodeIds(parseXrayConfig(shuffled).profiles, [old], "sub");
+  assert.equal(fresh.stableId, old.stableId);
+  assert.equal(nodeRuntimeFingerprint(fresh), nodeRuntimeFingerprint(old));
+  assert.deepEqual(fresh.balancer.candidates, ["proxy", "reserve-7", "reserve-3", "bridge"]);
+  const { xray } = buildConfig({ profile: fresh, mode: "proxy", xray: true });
+  assert.equal(xray.outbounds[1].tag, "g0-reserve-7");
+  for (const change of [
+    g => { g.primary = "bridge"; },
+    g => { g.costs["reserve-3"] = 2; },
+    g => { g.members.find(m => m.tag === "hymsk").settings.address = "changed.example"; },
+    g => { g.members[0].settings.id = "changed"; },
+  ]) {
+    const changed = structuredClone(fresh);
+    change(changed.balancer);
+    assert.notEqual(nodeSemanticFingerprint(changed), nodeSemanticFingerprint(old));
+  }
+  for (const config of [original, shuffled]) config.routing.balancers[0].strategy.type = "roundRobin";
+  assert.notEqual(nodeSemanticFingerprint(parseXrayConfig(original).profiles[0]),
+    nodeSemanticFingerprint(parseXrayConfig(shuffled).profiles[0]));
 });
 
 test("ссылка на любой сервер локации покрыта группой при выборе JSON", () => {
