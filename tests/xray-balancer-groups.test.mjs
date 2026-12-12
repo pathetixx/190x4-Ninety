@@ -197,6 +197,20 @@ test("invalid reserves, nested endpoints and broken relays are pruned before pri
   assert.deepEqual(nodeConfigIssue(corrupted), { code: "malformed" });
 });
 
+test("a group keeps IP literals and IDNs but prunes malformed server addresses", () => {
+  const config = location("DE", { selector: ["proxy"] });
+  const valid = ["[2001:db8::1]", "2001:db8::2", "пример.рф", "198.51.100.1"];
+  const invalid = ["host:443", "https://example.org", "user@example.org", "[::1", "bad..example", "198.51.100.999"];
+  config.outbounds = [...valid, ...invalid].map((host, i) => vless("proxy-" + i, host));
+  config.outbounds[0].settings.port = "443";
+  const { profiles, skipped } = parseXrayConfig(config);
+  assert.equal(skipped, invalid.length);
+  const { xray } = buildConfig({ profile: profiles[0], mode: "proxy", xray: true });
+  assert.deepEqual(xray.outbounds.map(o => o.settings.address), ["2001:db8::1", ...valid.slice(1)]);
+  assert.equal(xray.outbounds[0].settings.port, 443);
+  assert.equal(profiles[0].balancer.members[0].settings.port, "443");
+});
+
 test("the last working server retains its relay without probes or a one-server balancer", () => {
   const config = location("DE", { selector: ["proxy"] });
   config.outbounds = [

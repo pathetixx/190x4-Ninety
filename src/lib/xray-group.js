@@ -1,5 +1,5 @@
 // Shared by panel import, stored profile validation and strict server selection.
-import { bareHost, isPlainObject } from "/lib/share-link.js";
+import { hostForUri, isPlainObject } from "/lib/share-link.js";
 
 export const XRAY_RAW_PROTOCOLS = new Set(["vless", "vmess", "trojan", "shadowsocks", "hysteria"]);
 export const XRAY_GROUP_STRATEGIES = new Set(["leastload", "leastping", "random", "roundrobin"]);
@@ -7,6 +7,21 @@ export const XRAY_GROUP_MAX_MEMBERS = 64;
 
 export function xrayDialerOf(outbound) {
   return String(outbound?.streamSettings?.sockopt?.dialerProxy || outbound?.proxySettings?.tag || "");
+}
+
+// Xray expects a host here. Credentials, URI paths and ports belong in
+// other fields. Use URL parsing for IPv6 and internationalized hostnames.
+function validAddress(address) {
+  if (typeof address !== "string" || !address || /[\s/@\\?#%]/.test(address)) return false;
+  const ipv6 = address.includes(":");
+  if (/[[\]]/.test(address) && (!ipv6 || !address.startsWith("[") || !address.endsWith("]"))) return false;
+  try {
+    const host = new URL("http://" + hostForUri(address)).hostname.replace(/\.$/, "");
+    if (ipv6) return host.startsWith("[") && host.endsWith("]");
+    return host.length <= 253 && host.split(".").every(label => /^[a-z0-9_](?:[a-z0-9_-]{0,61}[a-z0-9_])?$/.test(label));
+  } catch {
+    return false;
+  }
 }
 
 // Check every destination passed to Xray, including secondary entries. A
@@ -18,7 +33,7 @@ export function xrayEndpoints(outbound) {
   const entries = settings.vnext ?? settings.servers ?? [settings];
   if (!Array.isArray(entries) || !entries.length) return [];
   for (const entry of entries) {
-    if (typeof entry?.address !== "string" || !bareHost(entry.address) || /\s/.test(entry.address)) return [];
+    if (!validAddress(entry?.address)) return [];
     const port = entry.port;
     if (typeof port !== "number" && !(typeof port === "string" && /^\d+$/.test(port))) return [];
     if (!Number.isInteger(Number(port)) || Number(port) < 1 || Number(port) > 65535) return [];

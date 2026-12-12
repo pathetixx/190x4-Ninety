@@ -7,6 +7,7 @@ import { uid } from "/lib/uid.js";
 import { hashRuntimeValue, stableNodeId } from "/lib/runtime-identity.js";
 import { xrayGroupPaths } from "/lib/xray-config-import.js";
 import { xrayEndpoints } from "/lib/xray-group.js";
+import { bareHost } from "/lib/share-link.js";
 import {
   resolveRuntimePrivacyPolicy,
   selectStrictPrivacyCandidate,
@@ -1655,6 +1656,10 @@ function xrayGroupBridge(node, idx) {
     const copy = stripXrayFileFields(JSON.parse(JSON.stringify(member)));
     copy.tag = rename(member.tag);
     delete copy.sendThrough;
+    for (const endpoint of xrayEndpoints(copy)) {
+      endpoint.address = bareHost(endpoint.address);
+      endpoint.port = Number(endpoint.port);
+    }
     const sockopt = copy.streamSettings?.sockopt;
     if (sockopt?.dialerProxy) sockopt.dialerProxy = rename(sockopt.dialerProxy);
     if (copy.proxySettings?.tag) copy.proxySettings.tag = rename(copy.proxySettings.tag);
