@@ -411,6 +411,18 @@ function isTransientFetchError(error) {
   return error?.transport === true || status >= 500 || status === 429;
 }
 
+function checkSubscriptionRoute(allowRequest, proxy) {
+  if (allowRequest && !allowRequest(proxy)) {
+    const error = transportError(t("subs.proxyFallbackDisabled"));
+    error.code = "stale_subscription_route";
+    throw error;
+  }
+}
+
+function subscriptionProxy() {
+  try { return subProxyProvider?.() || null; } catch { return null; }
+}
+
 async function invokeFetch(args) {
   if (typeof rawInvoke !== "function") throw new Error("Tauri invoke недоступен");
   try {
@@ -425,9 +437,12 @@ async function invokeFetch(args) {
 
 // The HWID goes only to subscriptions for which the user enabled it:
 // panels without a device limit have no reason to know the device identifier.
-async function fetchInfo(url, { hwid = false, scopedHwid = false, format = null } = {}) {
-  let proxy = null;
-  try { proxy = subProxyProvider?.() || null; } catch {}
+async function fetchInfo(url, { hwid = false, scopedHwid = false, format = null, allowRequest } = {}) {
+  const headers = hwid ? await hwidHeaders({ scoped: scopedHwid }) : null;
+  // The job may have waited in the mutation queue, for HWID or for another
+  // format. Check at the IPC boundary, including the optional direct retry.
+  const proxy = subscriptionProxy();
+  checkSubscriptionRoute(allowRequest, proxy);
   // Without this check the ban on the direct path was bypassed: the address with the token and HWID went out
   // from the real IP if the timer fired during a reconnect.
   if (!proxy && subTunnelInTransit?.()) {
@@ -436,7 +451,6 @@ async function fetchInfo(url, { hwid = false, scopedHwid = false, format = null 
       throw transportError(t("subs.proxyFallbackDisabled"));
     }
   }
-  const headers = hwid ? await hwidHeaders({ scoped: scopedHwid }) : null;
   // The field is present only when the format is set: the old call stays byte-for-byte the same.
   const extra = format ? { format } : {};
   let info;
@@ -455,6 +469,7 @@ async function fetchInfo(url, { hwid = false, scopedHwid = false, format = null 
       throw transportError(t("subs.tunnelFetchFailed", { reason }), e);
     }
     // The tunnel may have just died — if the user explicitly allowed it, we retry directly.
+    checkSubscriptionRoute(allowRequest, null);
     info = await invokeFetch({ url, proxy: null, hwid: headers, ...extra });
   }
   if (info.status >= 400) {
@@ -583,7 +598,7 @@ async function fetchRemoteSubscription(url, fetchOptions, state = null, now = Da
   } catch (e) {
     if (isTransientFetchError(e)) {
       // A JSON subscription due for its weekly recheck stays on JSON until the panel answers.
-      if (known?.use) throw e;
+      if (known?.use || e.code === "stale_subscription_route") throw e;
       console.warn("subscription: xray-json probe got no answer, deciding next time", e?.message);
       return { info, parsed, xrayJson: known };
     }
@@ -663,15 +678,17 @@ export async function addSubscriptionFromUrl(url, customName = "", intervalHours
 /**
  * Updates an existing subscription.
  */
-export async function refreshSubscription(id) {
+export async function refreshSubscription(id, { allowRequest } = {}) {
   const cur = loadSubscriptions().find(s => s.id === id);
   if (!cur) throw new Error(t("subs.notFound"));
 
   const { info, parsed, xrayJson } = await fetchRemoteSubscription(
     cur.url,
-    { hwid: !!cur.hwid, scopedHwid: subscriptionUsesScopedHwid(cur) },
+    { hwid: !!cur.hwid, scopedHwid: subscriptionUsesScopedHwid(cur), allowRequest },
     cur.xrayJson,
   );
+  // A late response from a previous session must not replace the live list.
+  if (allowRequest) checkSubscriptionRoute(allowRequest, subscriptionProxy());
   const { profiles, received, skipped, format } = parsed;
   if (profiles.length === 0) {
     const err = new Error(unsupportedFormatMessage(format) || t("subs.emptyOrInvalid"));

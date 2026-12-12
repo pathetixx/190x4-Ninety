@@ -13,6 +13,16 @@ test("DPI остаётся на паузе в TUN без split Discord", () => {
   assert.equal(plan.shouldRun, false);
 });
 
+test("a paused DPI-only OTA reaches journal cleanup without starting either engine", () => {
+  const resume = { vpn: false, dpi: true };
+  const input = { autoconnect: false, resume, dpiEnabled: true, mode: "tun", tunSplitDiscord: false };
+  assert.deepEqual(startupRuntimePlan(input), {
+    vpnWanted: false, tunWanted: true, dpiWanted: false, shouldRun: true,
+  });
+  assert.equal(startupRuntimePlan({ ...input, tunSplitDiscord: true }).dpiWanted, true);
+  assert.equal(startupRuntimePlan({ ...input, resume: null }).shouldRun, false);
+});
+
 test("автозапуск по-прежнему поднимает VPN", () => {
   const plan = startupRuntimePlan({ autoconnect: true, resume: null, dpiEnabled: false, mode: "proxy" });
   assert.equal(plan.vpnWanted, true);

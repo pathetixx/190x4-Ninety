@@ -11,7 +11,7 @@
 
 import { t } from "/lib/i18n/index.js";
 import { toast } from "/lib/toast.js";
-import { getActiveSource, getMode, nodeTag } from "/lib/singbox.js";
+import { getActiveSource, getMode, selectableServers } from "/lib/singbox.js";
 import { selectProxy } from "/lib/clash-api.js";
 import { toggleDpi } from "/lib/dpi-view.js";
 import { flagIsoFromName as isoFromNodeName } from "/lib/flags.js";
@@ -43,8 +43,7 @@ const invoke = localizedInvoke(window.__TAURI__?.core?.invoke)
 //                          main updates the hero or reconnects the strict runtime
 let ctx = null;
 
-// The server list is only for a subscription with >=2 nodes (for a single config
-// and single-node subs the clash tag is always "proxy", there's nothing to switch).
+// A single location may still have multiple selectable servers in strict mode.
 // The full list lives on the Servers screen, the menu gets a slice (tray-servers.js).
 // Latency is taken from already made measurements: the menu measures nothing itself.
 // The median, not the last value — a single outlier must not move a node
@@ -66,14 +65,12 @@ function serverLabel(name, delay) {
 
 function buildTrayServers() {
   const src = getActiveSource();
-  if (!src || src.kind !== "sub" || !Array.isArray(src.nodes) || src.nodes.length < 2) {
-    return buildTrayServerMenu([]);
-  }
+  const choices = selectableServers(src, ctx?.isStrictPrivacy?.() === true);
+  if (choices.length < 2) return buildTrayServerMenu([]);
   const effective = ctx?.getEffectiveTag() ?? null;
   let favs;
   try { favs = getFavourites(src); } catch { /* favorites unavailable — the selection will do without them */ }
-  const entries = src.nodes.map((n, i) => {
-    const tag = nodeTag(i, n);
+  const entries = choices.map(({ tag, value: n }) => {
     const iso = isoFromNodeName(n.name) || isoFromNodeName(n.host) || null;
     const delay = delayOf(src, tag);
     return {
@@ -219,14 +216,16 @@ export function initTray(context) {
         if (!tag || ctx.getState() !== "connected") return;
         try {
           const src = getActiveSource();
-          const node = src?.kind === "sub" ? (src.nodes.find((n, i) => nodeTag(i, n) === tag) || null) : null;
-          if (!node) return;
           const strict = ctx.isStrictPrivacy?.() === true;
+          const choices = selectableServers(src, strict);
+          if (choices.length < 2) return;
+          const node = choices.find(choice => choice.tag === tag)?.value;
+          if (!node) return;
           if (!strict) {
             const selected = await selectProxy("proxy", tag);
             if (selected?.stale) return;
           }
-          rememberProxySelection(src, tag);
+          rememberProxySelection(src, tag, { strict });
           ctx.onServerSelected(tag, node, { reconnect: strict });
           toast(
             strict ? t("conn.applyingSettings") : t("conn.serverSwitched"),

@@ -168,3 +168,48 @@ test("через туннель: в ошибке видна причина, пр
     setSubscriptionProxy(null);
   }
 });
+
+test("background refresh stops between formats when the tunnel goes away or its port is reused", async () => {
+  for (const replacement of [null, "http://127.0.0.1:2080"]) {
+    const sub = await jsonSubscription("https://panel.example/sub/route");
+    const list = loadSubscriptions();
+    list[0].xrayJson.checkedAt = 1;
+    await saveSubscriptions(list);
+    const before = structuredClone(stored(sub.id));
+    let proxy = "http://127.0.0.1:2080";
+    let current = true;
+    const calls = [];
+    setSubscriptionProxy(() => proxy);
+    try {
+      invokeHandler = async (_cmd, args) => {
+        calls.push(args.proxy);
+        proxy = replacement;
+        current = false;
+        return { status: 200, body: LINKS };
+      };
+      await assert.rejects(refreshSubscription(sub.id, {
+        allowRequest: endpoint => current && !!endpoint,
+      }), { code: "stale_subscription_route" });
+      assert.deepEqual(calls, ["http://127.0.0.1:2080"]);
+      assert.deepEqual(stored(sub.id), before);
+    } finally {
+      setSubscriptionProxy(null);
+    }
+  }
+});
+
+test("a stale background job cannot start or commit, while manual refresh can still run offline from VPN", async () => {
+  const sub = await jsonSubscription("https://panel.example/sub/session");
+  const before = structuredClone(stored(sub.id));
+  const calls = panel();
+  await assert.rejects(refreshSubscription(sub.id, { allowRequest: Boolean }), { code: "stale_subscription_route" });
+  assert.equal(calls.length, 0);
+  let live = true;
+  invokeHandler = async () => {
+    live = false;
+    return { status: 200, body: JSON_BODY, total: 567 };
+  };
+  await assert.rejects(refreshSubscription(sub.id, { allowRequest: () => live }), { code: "stale_subscription_route" });
+  assert.deepEqual(stored(sub.id), before);
+  assert.equal((await refreshSubscription(sub.id)).total, 567);
+});
