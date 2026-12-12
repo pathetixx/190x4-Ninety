@@ -1616,6 +1616,9 @@ function xrayGroupBridge(node, idx) {
     if (copy.proxySettings?.tag) copy.proxySettings.tag = rename(copy.proxySettings.tag);
     return copy;
   });
+  // A single usable path can still need several relays. Keep its references
+  // intact and send traffic straight to it without a balancer or probes.
+  if (candidates.size === 1) return { outbounds, outboundTag: rename(group.primary) };
   const costs = Object.entries(group.costs || {})
     .filter(([tag, value]) => candidates.has(tag) && Number(value) > 0)
     .map(([tag, value]) => ({ regexp: true, match: `^${escapeRegExp(prefix + tag)}$`, value: Number(value) }));
@@ -1828,8 +1831,12 @@ export function buildConfig({
       if (isXrayGroup(n)) {
         const group = xrayGroupBridge(n, idx);
         xOut.push(...group.outbounds);
-        xGroups.push(group);
-        xRules.push({ type: "field", inboundTag: [inTag], balancerTag: group.balancer.tag });
+        if (group.balancer) {
+          xGroups.push(group);
+          xRules.push({ type: "field", inboundTag: [inTag], balancerTag: group.balancer.tag });
+        } else {
+          xRules.push({ type: "field", inboundTag: [inTag], outboundTag: group.outboundTag });
+        }
       } else {
         xOut.push(nodeToXrayOutbound(n, outTag));
         xRules.push({ type: "field", inboundTag: [inTag], outboundTag: outTag });

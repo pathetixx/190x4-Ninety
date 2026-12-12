@@ -11,6 +11,7 @@
 
 import { awgHeaderRange, parseAwgHeader, profileProto, vlessEncryptionOf, vlessEncryptionValid } from "/lib/protocol-parsers.js";
 import { openvpnEndpointIssue } from "/lib/openvpn.js";
+import { XRAY_RAW_PROTOCOLS, XRAY_GROUP_STRATEGIES, XRAY_GROUP_MAX_MEMBERS, xrayChain } from "/lib/xray-group.js";
 
 // The core decodes public_key strictly as base64url without padding and requires exactly
 // 32 bytes (X25519). Panels sometimes return the key in the regular alphabet or with "=" —
@@ -120,10 +121,6 @@ const TRANSPORT_TYPES = new Set([
 // Only v2ray-family protocols have a transport; for the others the field means
 // something else or doesn't exist at all.
 const TRANSPORT_PROTOS = new Set(["vless", "vmess", "trojan"]);
-// Protocols of a ready Xray outbound (proto "xray") that the xray bridge carries.
-const XRAY_RAW_PROTOCOLS = new Set(["vless", "vmess", "trojan", "shadowsocks", "hysteria"]);
-const XRAY_GROUP_STRATEGIES = new Set(["leastload", "leastping", "random", "roundrobin"]);
-const XRAY_GROUP_MAX_MEMBERS = 64;
 
 // A location with the panel's balancer (see balancerProfile in xray-config-import.js).
 // The bridge renames tags and rewires hops by them, so a dangling reference or
@@ -131,23 +128,21 @@ const XRAY_GROUP_MAX_MEMBERS = 64;
 function xrayGroupIssue(group) {
   const members = Array.isArray(group.members) ? group.members : [];
   if (!members.length || members.length > XRAY_GROUP_MAX_MEMBERS) return { code: "malformed" };
-  const protocols = new Map();
+  const byTag = new Map();
   for (const member of members) {
     const tag = member?.tag;
-    const protocol = String(member?.protocol || "").toLowerCase();
-    if (typeof tag !== "string" || !tag || protocols.has(tag)) return { code: "malformed" };
-    if (!XRAY_RAW_PROTOCOLS.has(protocol) && protocol !== "freedom") return { code: "malformed" };
-    protocols.set(tag, protocol);
-  }
-  for (const member of members) {
-    const dialer = member.streamSettings?.sockopt?.dialerProxy || member.proxySettings?.tag;
-    if (dialer && !protocols.has(dialer)) return { code: "malformed" };
+    if (typeof tag !== "string" || !tag || byTag.has(tag)) return { code: "malformed" };
+    byTag.set(tag, member);
   }
   const candidates = Array.isArray(group.candidates) ? group.candidates : [];
-  if (!candidates.length || candidates.some(tag => !XRAY_RAW_PROTOCOLS.has(protocols.get(tag)))) {
-    return { code: "malformed" };
+  if (!candidates.includes(group.primary) || new Set(candidates).size !== candidates.length) return { code: "malformed" };
+  const reachable = new Set();
+  for (const tag of candidates) {
+    const chain = xrayChain(byTag.get(tag), byTag);
+    if (!chain) return { code: "malformed" };
+    for (const member of chain) reachable.add(member.tag);
   }
-  if (!candidates.includes(group.primary)) return { code: "malformed" };
+  if (reachable.size !== byTag.size) return { code: "malformed" };
   if (!XRAY_GROUP_STRATEGIES.has(String(group.strategy?.type || "").toLowerCase())) return { code: "malformed" };
   return null;
 }

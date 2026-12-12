@@ -11,7 +11,7 @@
 // What doesn't carry over: routing, DNS, inbounds and mux — that's app policy,
 // Ninety has its own. A balancer the routing sends traffic to is the exception: it
 // is how the panel keeps a location alive (main server plus reserves), so such a
-// config becomes one profile with the balancer inside (see balancerProfile).
+// location becomes one profile with the balancer inside (see balancerProfile).
 //
 // The exception is a server that doesn't fit into a link: `finalmask` disguise
 // (e.g. XMC — traffic disguised as a Minecraft login), post-quantum VLESS
@@ -22,6 +22,9 @@
 import { parseLink, stripXrayFileFields } from "/lib/protocol-parsers.js";
 import { safeJsonParse } from "/lib/config-format.js";
 import {
+  XRAY_GROUP_MAX_MEMBERS, XRAY_GROUP_STRATEGIES, XRAY_RAW_PROTOCOLS, xrayChain, xrayDialerOf, xrayEndpoints,
+} from "/lib/xray-group.js";
+import {
   bareHost,
   buildShareLink,
   buildVmessLink,
@@ -31,6 +34,8 @@ import {
   numberOrNull,
   shadowsocksUserinfo,
 } from "/lib/share-link.js";
+
+export { XRAY_GROUP_MAX_MEMBERS, xrayDialerOf };
 
 // Outbounds that don't lead to any server.
 const NON_SERVER_PROTOCOLS = new Set([
@@ -337,8 +342,6 @@ const LINK_BUILDERS = {
 };
 
 // ── a server that doesn't fit into a link ─────────────────
-// Protocols the local xray bridge will bring up from an outbound as is.
-const RAW_PROTOCOLS = new Set(["vless", "vmess", "trojan", "shadowsocks", "hysteria"]);
 // What a link carries without losses. Everything else is a reason to carry the outbound in full.
 const LINK_NETWORKS = new Set([
   "", "tcp", "raw", "ws", "grpc", "http", "h2", "httpupgrade", "quic", "kcp", "xhttp", "splithttp",
@@ -356,7 +359,7 @@ function vlessEncryption(settings) {
  */
 export function rawOutboundReason(outbound) {
   const protocol = String(outbound?.protocol || "").toLowerCase();
-  if (!RAW_PROTOCOLS.has(protocol)) return null;
+  if (!XRAY_RAW_PROTOCOLS.has(protocol)) return null;
   const stream = isPlainObject(outbound.streamSettings) ? outbound.streamSettings : {};
   if (protocol === "hysteria") return hysteriaSalamander(stream).ok ? null : "finalmask";
   if (finalmaskEntries(stream).length) return "finalmask";
@@ -490,41 +493,17 @@ function chainedThroughProxy(outbound, byTag) {
 // tags and dropped every reserve behind a hop. Such a config becomes one profile that
 // carries its members; the xray bridge brings the balancer up (see singbox.js).
 
-const GROUP_STRATEGIES = new Set(["leastload", "leastping", "random", "roundrobin"]);
-// A hop is a server or a freedom dialer (the panel's own fragment).
-const HOP_PROTOCOLS = new Set([...RAW_PROTOCOLS, "freedom"]);
-// Far above any real location; keeps one subscription from flooding the bridge.
-export const XRAY_GROUP_MAX_MEMBERS = 64;
 const DURATION_RE = /^\d{1,6}(?:ms|s|m)$/;
 
-// The balancer the config's routing actually sends traffic to.
-function routedBalancer(config) {
+// A panel may route different traffic to independent locations in one config.
+function routedBalancers(config) {
   const routing = isPlainObject(config.routing) ? config.routing : {};
   const balancers = (Array.isArray(routing.balancers) ? routing.balancers : [])
     .filter(b => isPlainObject(b) && typeof b.tag === "string" && b.tag);
-  if (!balancers.length) return null;
+  if (!balancers.length) return [];
   const used = new Set((Array.isArray(routing.rules) ? routing.rules : [])
     .filter(isPlainObject).map(rule => rule.balancerTag).filter(Boolean));
-  return balancers.find(b => used.has(b.tag)) || null;
-}
-
-export function xrayDialerOf(outbound) {
-  return String(outbound?.streamSettings?.sockopt?.dialerProxy || outbound?.proxySettings?.tag || "");
-}
-
-// The candidate and every hop it reaches its server through; null if the chain is broken.
-function chainOf(outbound, byTag) {
-  const chain = [outbound];
-  const seen = new Set([outbound.tag]);
-  for (let current = outbound; xrayDialerOf(current);) {
-    const next = byTag.get(xrayDialerOf(current));
-    if (!next || seen.has(next.tag)) return null;
-    if (!HOP_PROTOCOLS.has(String(next.protocol || "").toLowerCase())) return null;
-    seen.add(next.tag);
-    chain.push(next);
-    current = next;
-  }
-  return chain;
+  return balancers.filter(b => used.has(b.tag));
 }
 
 // Xray's WeightManager.findValue for one tag: the first matching cost wins, a zero
@@ -553,7 +532,7 @@ function costOf(tag, costs) {
 function strategyOf(balancer) {
   const strategy = isPlainObject(balancer.strategy) ? balancer.strategy : {};
   const type = String(strategy.type || "random");
-  if (!GROUP_STRATEGIES.has(type.toLowerCase())) return null;
+  if (!XRAY_GROUP_STRATEGIES.has(type.toLowerCase())) return null;
   const source = isPlainObject(strategy.settings) ? strategy.settings : {};
   const settings = {};
   if (Number.isInteger(source.expected) && source.expected > 0) settings.expected = source.expected;
@@ -619,30 +598,30 @@ export function xrayGroupServers(node) {
 }
 
 /**
- * A config whose routing sends traffic into a balancer with at least two usable
- * servers → one profile carrying the balancer. null — not such a config.
+ * A location with reserves or a single server that needs its original relay.
+ * A lone independent server can use the normal per-outbound importer.
  */
-function balancerProfile(config, outbounds, remarks) {
-  const balancer = routedBalancer(config);
-  if (!balancer) return null;
+function balancerProfile(balancer, byTag, remarks, ping, rejected, hops) {
   const parsed = strategyOf(balancer);
   if (!parsed) return null;
   const selectors = (Array.isArray(balancer.selector) ? balancer.selector : [])
     .filter(value => typeof value === "string" && value);
   if (!selectors.length) return null;
 
-  const byTag = new Map(outbounds.filter(o => typeof o.tag === "string" && o.tag).map(o => [o.tag, o]));
   const candidates = [];
   const members = new Map();
   for (const outbound of byTag.values()) {
-    if (!RAW_PROTOCOLS.has(String(outbound.protocol || "").toLowerCase())) continue;
+    if (!XRAY_RAW_PROTOCOLS.has(String(outbound.protocol || "").toLowerCase())) continue;
     if (!selectors.some(prefix => outbound.tag.startsWith(prefix))) continue;
-    const chain = chainOf(outbound, byTag);
-    if (!chain) continue;
+    const chain = xrayChain(outbound, byTag, hops);
+    if (!chain) {
+      rejected.add(outbound);
+      continue;
+    }
     candidates.push(outbound);
     for (const link of chain) members.set(link.tag, link);
   }
-  if (candidates.length < 2 || members.size > XRAY_GROUP_MAX_MEMBERS) return null;
+  if (members.size < 2 || members.size > XRAY_GROUP_MAX_MEMBERS) return null;
 
   const costs = {};
   for (const candidate of candidates) {
@@ -655,17 +634,14 @@ function balancerProfile(config, outbounds, remarks) {
   const byWeight = [...candidates].sort((a, b) => ((costs[a.tag] ?? 1) - (costs[b.tag] ?? 1))
     || ((a.tag in costs ? 0 : 1) - (b.tag in costs ? 0 : 1)));
   const primary = candidates.find(o => o.tag === balancer.fallbackTag) || byWeight[0];
-  const { host, port, count } = rawEndpoint(primary.settings);
-  const portNumber = Number(port);
-  if (count < 1 || !host || !Number.isInteger(portNumber)) return null;
+  const [endpoint] = xrayEndpoints(primary);
 
-  const ping = pingOf(config);
   return {
     proto: "xray",
     name: remarks || primary.tag,
-    host: bareHost(host),
-    port: portNumber,
-    label: `${memberLabel(primary)} +${candidates.length - 1}`,
+    host: bareHost(endpoint.address),
+    port: Number(endpoint.port),
+    label: candidates.length > 1 ? `${memberLabel(primary)} +${candidates.length - 1}` : memberLabel(primary),
     outbound: detachedOutbound(primary),
     balancer: {
       strategy: parsed.strategy,
@@ -738,13 +714,31 @@ export function parseXrayConfig(input) {
       return protocol && !NON_SERVER_PROTOCOLS.has(protocol);
     });
 
-    const group = balancerProfile(config, outbounds, remarks);
-    if (group) {
-      profiles.push(group);
-      continue;
+    const balancers = routedBalancers(config);
+    const covered = new Set();
+    const rejected = new Set();
+    if (balancers.length) {
+      const tagged = new Map(outbounds.filter(o => typeof o.tag === "string" && o.tag).map(o => [o.tag, o]));
+      // A broken hop must not resurface as an independent server after its
+      // candidate was rejected. Explicitly routed standalone servers stay.
+      const standalone = new Set(config.routing.rules.map(rule => rule?.outboundTag).filter(Boolean));
+      const hops = new Set();
+      const ping = pingOf(config);
+      for (const balancer of balancers) {
+        const name = balancers.length > 1 ? [remarks, balancer.tag].filter(Boolean).join(" · ") : remarks;
+        const group = balancerProfile(balancer, tagged, name, ping, rejected, hops);
+        if (!group) continue;
+        profiles.push(group);
+        for (const tag of group.balancer.candidates) covered.add(tagged.get(tag));
+      }
+      for (const tag of hops) {
+        if (!standalone.has(tag)) covered.add(tagged.get(tag));
+      }
     }
 
     for (const outbound of servers) {
+      if (rejected.has(outbound)) { note("xray+chain"); continue; }
+      if (covered.has(outbound)) continue;
       // A config with one server is named by its remarks; if there are several
       // servers (for panels this is a balancer config), we tell them apart by the tag.
       const base = remarks || String(outbound.tag || "");

@@ -115,7 +115,7 @@ const allIpHosts = { main: "203.0.113.1", bridge: "203.0.113.2", relay: "203.0.1
 
 test("локация с балансировщиком — один профиль с резервами и транзитными узлами", () => {
   const { profiles, skipped } = parseXrayConfig([location("🇩🇪 Германия")]);
-  assert.equal(skipped, 0);
+  assert.equal(skipped, 1, "the reserve with a missing relay is reported once");
   assert.equal(profiles.length, 1, "одна строка на локацию, как в Happ");
   const [node] = profiles;
   assert.equal(node.proto, "xray");
@@ -143,6 +143,75 @@ test("fallback на direct не становится основным: берё�
   const [node] = parseXrayConfig([location("Авто", { fallbackTag: "direct", costs })]).profiles;
   assert.equal(node.balancer.primary, "bridge");
   assert.equal(node.host, "bridge.example");
+});
+
+test("import keeps both routed groups and a standalone server without exposing their shared relay", () => {
+  const config = location("EU");
+  config.outbounds = [
+    vless("de1", "de1.example", { dialerProxy: "relay" }),
+    vless("de2", "de2.example"),
+    vless("nl1", "nl1.example", { dialerProxy: "relay" }),
+    vless("nl2", "nl2.example"),
+    hysteria("relay", "relay.example"),
+    vless("solo", "solo.example"),
+  ];
+  config.routing = {
+    balancers: ["de", "nl"].map(tag => ({ tag, selector: [tag] })),
+    rules: [
+      { type: "field", domain: ["full:solo.example"], outboundTag: "solo" },
+      { type: "field", network: "tcp", balancerTag: "de" },
+      { type: "field", network: "udp", balancerTag: "nl" },
+    ],
+  };
+  const { profiles, skipped } = parseXrayConfig(config);
+  assert.equal(skipped, 0);
+  assert.deepEqual(profiles.map(p => p.name), ["EU · de", "EU · nl", "EU · solo"]);
+  assert.deepEqual(profiles.map(p => p.balancer?.candidates), [["de1", "de2"], ["nl1", "nl2"], undefined]);
+  const { xray } = buildConfig({ source: { kind: "sub", nodes: profiles }, mode: "proxy", xray: true });
+  assert.equal(xray.routing.balancers.length, 2);
+  for (const prefix of ["g0", "g1"]) {
+    assert.ok(xray.outbounds.some(o => o.tag === prefix + ".relay"));
+  }
+});
+
+test("invalid reserves, nested endpoints and broken relays are pruned before primary selection", () => {
+  const config = location("DE", { selector: ["proxy"] });
+  const badPrimary = vless("proxy", "bad.example");
+  badPrimary.settings.port = 99999;
+  const badRelay = hysteria("relay", "relay.example");
+  badRelay.settings.port = 0;
+  const nested = vless("proxy-3", "nested.example");
+  nested.settings = { vnext: [{ address: "nested.example", port: 443 }, { address: "other.example", port: -1 }] };
+  config.outbounds = [
+    badPrimary, vless("proxy-1", "one.example"), vless("proxy-2", "two.example"),
+    nested, vless("proxy-4", "via.example", { dialerProxy: "relay" }), badRelay,
+  ];
+  const { profiles, skipped } = parseXrayConfig(config);
+  assert.equal(skipped, 3);
+  assert.equal(profiles.length, 1);
+  assert.equal(profiles[0].host, "one.example");
+  assert.deepEqual(profiles[0].balancer.candidates, ["proxy-1", "proxy-2"]);
+  const corrupted = structuredClone(profiles[0]);
+  corrupted.balancer.members[1].settings.port = 99999;
+  assert.deepEqual(nodeConfigIssue(corrupted), { code: "malformed" });
+});
+
+test("the last working server retains its relay without probes or a one-server balancer", () => {
+  const config = location("DE", { selector: ["proxy"] });
+  config.outbounds = [
+    vless("proxy", "one.example", { dialerProxy: "relay" }),
+    vless("proxy-2", "", undefined),
+    hysteria("relay", "relay.example"),
+  ];
+  const { profiles, skipped } = parseXrayConfig(config);
+  assert.equal(skipped, 1);
+  assert.equal(profiles.length, 1);
+  const { xray } = buildConfig({ profile: profiles[0], mode: "proxy", xray: true });
+  assert.equal(xray.routing.balancers, undefined);
+  assert.equal(xray.burstObservatory, undefined);
+  assert.equal(xray.routing.rules[0].outboundTag, "g0-proxy");
+  assert.equal(xray.outbounds[0].streamSettings.sockopt.dialerProxy, "g0.relay");
+  assert.equal(xray.outbounds[1].tag, "g0.relay");
 });
 
 test("без балансировщика в маршрутах и с одним годным сервером конфиг раскладывается как раньше", () => {
