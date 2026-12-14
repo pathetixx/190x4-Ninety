@@ -103,7 +103,7 @@ The DPI-bypass engine, its Lua scripts and its data.
 
 | | |
 | --- | --- |
-| Version | engine `zapret2 v1.0.8`, strategy set `2.0.0` |
+| Version | engine `zapret2 v1.0.9`, strategy set `2.0.0` |
 | Source | <https://github.com/bol-van/zapret2>, packaging, strategies and Lua scripts by <https://github.com/Flowseal/zapret-discord-youtube> |
 | License | MIT |
 | Text | [`zapret2.txt`](./zapret2.txt) |
