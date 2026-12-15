@@ -4,7 +4,7 @@
 import { nodeTag, parseLink } from "/lib/singbox.js";
 import { t } from "/lib/i18n/index.js";
 import { uid } from "/lib/uid.js";
-import { loadOptions } from "/lib/options.js";
+import { getOptionsSnapshot } from "/lib/options.js";
 import { safeDecodeBase64 } from "/lib/url-helpers.js";
 import { nodeSemanticFingerprint } from "/lib/runtime-identity.js";
 import { isPlaceholderNode, partitionNodes, withoutPlaceholders } from "/lib/node-validation.js";
@@ -52,7 +52,26 @@ const rawInvoke = window.__TAURI__?.core?.invoke;
 // Failures where the panel wasn't reached or stopped mid-answer (see
 // describe_fetch_error in subscription.rs). The next attempt may well succeed,
 // so they say nothing about the panel or the formats it serves.
-const TRANSPORT_ERROR_RE = /\[\[subs\.err\.(?:fetch[A-Za-z]+|read[A-Za-z]+|tooSlow|dnsFailed)\b/;
+const TRANSPORT_ERROR_RE = /\[\[subs\.err\.(fetch[A-Za-z]+|read[A-Za-z]+|tooSlow|dnsFailed)\b/;
+// Retry a lost connection or a quiet socket, never a TLS failure, an HTTP
+// response, or a download that already exhausted the overall time limit.
+const TUNNEL_RETRY_ERRORS = new Map([
+  ["fetchTimeout", "fetch_timeout"],
+  ["fetchTunnel", "tunnel_connect"],
+  ["fetchRefused", "connection_refused"],
+  ["fetchInterrupted", "connection_interrupted"],
+  ["readTimeout", "read_timeout"],
+  ["readInterrupted", "read_interrupted"],
+  ["dnsFailed", "dns_failed"],
+]);
+const TUNNEL_TERMINAL_ERRORS = new Map([
+  ["fetchTls", "tls"],
+  ["tooSlow", "total_timeout"],
+]);
+const TUNNEL_RETRY_DELAY_MS = 600;
+const TUNNEL_POLL_MS = 250;
+const TUNNEL_WAIT_MS = 3000;
+const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
 
 // ── base64 detection (try-and-see) ─────────────────────────
 // No regex checks for "looks like base64". We simply try to decode —
@@ -395,7 +414,7 @@ export function findSubscriptionByUrl(url, list = null) {
 let subProxyProvider = null;
 export function setSubscriptionProxy(fn) { subProxyProvider = fn; }
 let subTunnelInTransit = null;
-// true while the tunnel is coming up or going down: there's no proxy yet, but the VPN is already on.
+// True while the tunnel is changing state or its local proxy is not ready yet.
 export function setSubscriptionTunnelTransit(fn) { subTunnelInTransit = fn; }
 
 function transportError(message, cause) {
@@ -411,8 +430,8 @@ function isTransientFetchError(error) {
   return error?.transport === true || status >= 500 || status === 429;
 }
 
-function checkSubscriptionRoute(allowRequest, proxy) {
-  if (allowRequest && !allowRequest(proxy)) {
+function checkSubscriptionRoute(allowRequest, proxy, tunnelOnly = false) {
+  if ((tunnelOnly && !proxy) || (allowRequest && !allowRequest(proxy))) {
     const error = transportError(t("subs.proxyFallbackDisabled"));
     error.code = "stale_subscription_route";
     throw error;
@@ -423,6 +442,25 @@ function subscriptionProxy() {
   try { return subProxyProvider?.() || null; } catch { return null; }
 }
 
+function directFallbackAllowed() {
+  const options = getOptionsSnapshot();
+  return !options.privacy?.strictTunnel && !!options.general?.allowDirectSubscriptionFallback;
+}
+
+export function subscriptionTunnelActive(proxy = subscriptionProxy()) {
+  return !!(proxy || subTunnelInTransit?.());
+}
+
+// Only fixed reason codes reach the Logs screen. Never pass the request,
+// endpoint, HWID, panel name or a backend error string to diagnostics.
+function recordTunnelIssue(result, reason) {
+  Promise.resolve()
+    .then(() => rawInvoke("record_frontend_runtime_event", {
+      phase: "subscription_tunnel", result, reason,
+    }))
+    .catch(() => {});
+}
+
 async function invokeFetch(args) {
   if (typeof rawInvoke !== "function") throw new Error("Tauri invoke недоступен");
   try {
@@ -430,48 +468,57 @@ async function invokeFetch(args) {
   } catch (failure) {
     const text = String(failure?.message ?? failure);
     const err = new Error(localizeBackendText(text));
-    err.transport = TRANSPORT_ERROR_RE.test(text);
+    err.transportCode = TRANSPORT_ERROR_RE.exec(text)?.[1];
+    err.transport = !!err.transportCode;
     throw err;
   }
 }
 
-// The HWID goes only to subscriptions for which the user enabled it:
-// panels without a device limit have no reason to know the device identifier.
-async function fetchInfo(url, { hwid = false, scopedHwid = false, format = null, allowRequest } = {}) {
-  const headers = hwid ? await hwidHeaders({ scoped: scopedHwid }) : null;
-  // The job may have waited in the mutation queue, for HWID or for another
-  // format. Check at the IPC boundary, including the optional direct retry.
-  const proxy = subscriptionProxy();
-  checkSubscriptionRoute(allowRequest, proxy);
-  // Without this check the ban on the direct path was bypassed: the address with the token and HWID went out
-  // from the real IP if the timer fired during a reconnect.
-  if (!proxy && subTunnelInTransit?.()) {
-    const options = loadOptions();
-    if (options.privacy?.strictTunnel || !options.general?.allowDirectSubscriptionFallback) {
-      throw transportError(t("subs.proxyFallbackDisabled"));
+async function fetchOnRoute(request, route, allowRequest) {
+  while (true) {
+    let proxy = subscriptionProxy();
+    route.viaTunnel ||= subscriptionTunnelActive(proxy);
+    const tunnelOnly = route.viaTunnel && (route.retried || !directFallbackAllowed());
+    // A reconnect may finish while the refresh is waiting. Going idle instead
+    // must never turn this request into a direct one.
+    if (tunnelOnly && !proxy) {
+      for (let ms = 0; ms < TUNNEL_WAIT_MS && subTunnelInTransit?.(); ms += TUNNEL_POLL_MS) {
+        await wait(TUNNEL_POLL_MS);
+        proxy = subscriptionProxy();
+        if (proxy) break;
+      }
+      if (!proxy) recordTunnelIssue("failed", "endpoint_unavailable");
     }
-  }
-  // The field is present only when the format is set: the old call stays byte-for-byte the same.
-  const extra = format ? { format } : {};
-  let info;
-  try {
-    info = await invokeFetch({ url, proxy, hwid: headers, ...extra });
-  } catch (e) {
-    // Only a connection failure is worth a direct retry: an oversized body, a bad
-    // redirect or URL come out the same way on either path.
-    if (!proxy || !e.transport) throw e;
-    const options = loadOptions();
-    const allowDirectFallback = !options.privacy?.strictTunnel
-      && !!options.general?.allowDirectSubscriptionFallback;
-    if (!allowDirectFallback) {
-      // The cause stays in the text: a timeout and a dead tunnel call for different fixes.
+    // Re-read the live endpoint and check the background session at every IPC
+    // boundary, even when a restarted core reuses the same port.
+    checkSubscriptionRoute(allowRequest, proxy, tunnelOnly);
+    try {
+      return await invokeFetch({ ...request, proxy });
+    } catch (e) {
+      if (!proxy || !e.transport) throw e;
+      if (!tunnelOnly && directFallbackAllowed()) {
+        checkSubscriptionRoute(allowRequest, null);
+        return invokeFetch({ ...request, proxy: null });
+      }
+      const retryReason = TUNNEL_RETRY_ERRORS.get(e.transportCode);
+      if (!route.retried && retryReason) {
+        route.retried = true;
+        recordTunnelIssue("retry", retryReason);
+        await wait(TUNNEL_RETRY_DELAY_MS);
+        continue;
+      }
+      recordTunnelIssue("failed", retryReason || TUNNEL_TERMINAL_ERRORS.get(e.transportCode) || "transport_error");
       const reason = String(e.message || "").replace(/[.。]\s*$/u, "");
       throw transportError(t("subs.tunnelFetchFailed", { reason }), e);
     }
-    // The tunnel may have just died — if the user explicitly allowed it, we retry directly.
-    checkSubscriptionRoute(allowRequest, null);
-    info = await invokeFetch({ url, proxy: null, hwid: headers, ...extra });
   }
+}
+
+// The HWID goes only to subscriptions for which the user enabled it.
+async function fetchInfo(url, { hwid = false, scopedHwid = false, format = null, allowRequest, route }) {
+  const headers = hwid ? await hwidHeaders({ scoped: scopedHwid }) : null;
+  const extra = format ? { format } : {};
+  const info = await fetchOnRoute({ url, hwid: headers, ...extra }, route, allowRequest);
   if (info.status >= 400) {
     const err = new Error(`HTTP ${info.status}`);
     err.status = info.status;
@@ -557,7 +604,11 @@ export function preferXrayJson(linkProfiles, jsonProfiles) {
  * a JSON subscription for links that can't reach its servers.
  * @returns {{info: object, parsed: object, xrayJson: {use: boolean, checkedAt: number, v: number}|null}}
  */
-async function fetchRemoteSubscription(url, fetchOptions, state = null, now = Date.now()) {
+async function fetchRemoteSubscription(url, { viaTunnel, ...options }, state = null, now = Date.now()) {
+  // Capture before resolving HWID. Both formats share one retry and the
+  // requirement to stay on VPN if it disappears between requests.
+  const route = { viaTunnel: viaTunnel || subscriptionTunnelActive(), retried: false };
+  const fetchOptions = { ...options, route };
   const known = state && typeof state === "object" ? state : null;
   // A "yes" stays valid across rule versions (newer rules only accept more), while
   // a "no" from an older rule may have rejected a panel that deserved JSON.
@@ -678,13 +729,13 @@ export async function addSubscriptionFromUrl(url, customName = "", intervalHours
 /**
  * Updates an existing subscription.
  */
-export async function refreshSubscription(id, { allowRequest } = {}) {
+export async function refreshSubscription(id, { allowRequest, viaTunnel } = {}) {
   const cur = loadSubscriptions().find(s => s.id === id);
   if (!cur) throw new Error(t("subs.notFound"));
 
   const { info, parsed, xrayJson } = await fetchRemoteSubscription(
     cur.url,
-    { hwid: !!cur.hwid, scopedHwid: subscriptionUsesScopedHwid(cur), allowRequest },
+    { hwid: !!cur.hwid, scopedHwid: subscriptionUsesScopedHwid(cur), allowRequest, viaTunnel },
     cur.xrayJson,
   );
   // A late response from a previous session must not replace the live list.
@@ -781,9 +832,11 @@ async function allSettledLimit(items, limit, fn) {
 // Limited parallelism: a sequential pass added up network timeouts,
 // and Promise.all over all subscriptions created a burst with big lists. There are no races for
 // localStorage — each refresh rereads the list after its own await.
-export async function refreshAllSubscriptions() {
+export async function refreshAllSubscriptions({ viaTunnel } = {}) {
   const list = loadSubscriptions();
-  const settled = await allSettledLimit(list, REFRESH_ALL_CONCURRENCY, s => refreshSubscription(s.id));
+  // Later workers may start after the VPN has disconnected.
+  viaTunnel ||= subscriptionTunnelActive();
+  const settled = await allSettledLimit(list, REFRESH_ALL_CONCURRENCY, s => refreshSubscription(s.id, { viaTunnel }));
   return settled.map((r, i) => r.status === "fulfilled"
     ? { id: list[i].id, ok: true, count: r.value.profiles.length }
     : { id: list[i].id, ok: false, error: r.reason?.message || String(r.reason) });

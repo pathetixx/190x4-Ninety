@@ -17,21 +17,29 @@ function makeStorage() {
 }
 
 let invokeHandler = async () => { throw new Error("invoke handler is not configured"); };
+const diagnostics = [];
 globalThis.localStorage = makeStorage();
 globalThis.window = {
   localStorage: globalThis.localStorage,
-  __TAURI__: { core: { invoke: (...args) => invokeHandler(...args) } },
+  __TAURI__: { core: { invoke: async (cmd, args) => {
+    if (cmd === "record_frontend_runtime_event") return diagnostics.push(args);
+    return invokeHandler(cmd, args);
+  } } },
 };
 
 const { t } = await import("/lib/i18n/index.js");
+const { loadOptions, saveOptions } = await import("/lib/options.js");
 const {
   XRAY_JSON_FORMAT,
   XRAY_JSON_RECHECK_MS,
   addSubscriptionFromUrl,
   loadSubscriptions,
+  refreshAllSubscriptions,
   refreshSubscription,
   saveSubscriptions,
   setSubscriptionProxy,
+  setSubscriptionTunnelTransit,
+  subscriptionTunnelActive,
 } = await import("/lib/subscriptions.js");
 
 const UUID = "89b3cbba-e6ac-485a-9481-976a0415eab9";
@@ -87,6 +95,200 @@ async function jsonSubscription(url) {
 }
 
 const stored = (id) => loadSubscriptions().find((s) => s.id === id);
+const PROXY = "http://127.0.0.1:2080";
+
+function tunnel(ctx, { endpoint = () => PROXY, transit = null, onWait } = {}) {
+  diagnostics.length = 0;
+  setSubscriptionProxy(endpoint);
+  setSubscriptionTunnelTransit(transit);
+  ctx.after(() => {
+    setSubscriptionProxy(null);
+    setSubscriptionTunnelTransit(null);
+  });
+  ctx.mock.method(globalThis, "setTimeout", (callback) => {
+    onWait?.();
+    queueMicrotask(callback);
+  });
+}
+
+test("a short tunnel interruption retries the same subscription and format without going direct", async (ctx) => {
+  const sub = await jsonSubscription("https://panel.example/sub/retry");
+  tunnel(ctx);
+  const calls = [];
+  invokeHandler = async (cmd, args) => {
+    assert.equal(cmd, "fetch_subscription");
+    calls.push(args);
+    if (calls.length === 1) throw "[[subs.err.readInterrupted]]";
+    return { status: 200, body: JSON_BODY, total: 345 };
+  };
+  const updated = await refreshSubscription(sub.id);
+  assert.equal(updated.total, 345);
+  assert.equal(updated.xrayJson.use, true);
+  assert.equal(calls.length, 2);
+  assert.equal(calls[0].proxy, PROXY);
+  assert.equal(calls[0].format, XRAY_JSON_FORMAT);
+  assert.deepEqual(calls[1], calls[0]);
+});
+
+test("a second timeout stops the refresh, reports the cause and preserves the old servers", async (ctx) => {
+  const sub = await jsonSubscription("https://panel.example/sub/persist");
+  const before = structuredClone(stored(sub.id));
+  tunnel(ctx);
+  const calls = panel({ json: { throw: "[[subs.err.fetchTimeout]]" } });
+  await assert.rejects(refreshSubscription(sub.id), (error) =>
+    error.transport && error.message.includes(t("subs.err.fetchTimeout").replace(/\.$/, "")));
+  assert.deepEqual(calls.map(c => c.proxy), [PROXY, PROXY]);
+  assert.deepEqual(stored(sub.id), before);
+  assert.deepEqual(diagnostics, [
+    { phase: "subscription_tunnel", result: "retry", reason: "fetch_timeout" },
+    { phase: "subscription_tunnel", result: "failed", reason: "fetch_timeout" },
+  ]);
+});
+
+test("a refresh started during a reconnect waits for the VPN and never falls through to direct", async (ctx) => {
+  const sub = await jsonSubscription("https://panel.example/sub/transition");
+  let proxy = null;
+  let connecting = true;
+  let next = PROXY;
+  tunnel(ctx, {
+    endpoint: () => proxy,
+    transit: () => connecting,
+    onWait: () => { connecting = false; proxy = next; },
+  });
+  const calls = panel();
+  await refreshSubscription(sub.id);
+  assert.deepEqual(calls.map(c => c.proxy), [PROXY]);
+  proxy = next = null;
+  connecting = true;
+  await assert.rejects(refreshSubscription(sub.id), { message: t("subs.proxyFallbackDisabled") });
+  assert.equal(calls.length, 1);
+});
+
+test("waiting for a stuck VPN is bounded and sends no subscription data", async (ctx) => {
+  const sub = await jsonSubscription("https://panel.example/sub/wait");
+  let waits = 0;
+  tunnel(ctx, { endpoint: () => null, transit: () => true, onWait: () => { waits++; } });
+  const calls = panel();
+  await assert.rejects(refreshSubscription(sub.id), { code: "stale_subscription_route" });
+  assert.ok(waits > 0 && waits <= 12);
+  assert.equal(calls.length, 0);
+  assert.deepEqual(diagnostics, [
+    { phase: "subscription_tunnel", result: "failed", reason: "endpoint_unavailable" },
+  ]);
+});
+
+test("a tunnel retry cannot use a lost endpoint or a stale session on the same port", async (ctx) => {
+  const sub = await jsonSubscription("https://panel.example/sub/retry-route");
+  let proxy = PROXY;
+  let current = true;
+  let replacement = null;
+  tunnel(ctx, {
+    endpoint: () => proxy,
+    onWait: () => { proxy = replacement; current = false; },
+  });
+  const calls = panel({ json: { throw: "[[subs.err.fetchTunnel]]" } });
+  await assert.rejects(refreshSubscription(sub.id), { message: t("subs.proxyFallbackDisabled") });
+  proxy = replacement = PROXY;
+  current = true;
+  await assert.rejects(refreshSubscription(sub.id, { allowRequest: () => current }), { code: "stale_subscription_route" });
+  assert.deepEqual(calls.map(c => c.proxy), [PROXY, PROXY]);
+});
+
+test("manual refresh uses the live VPN port on retry and protects queued requests after disconnect", async (ctx) => {
+  const sub = await jsonSubscription("https://panel.example/sub/port-change");
+  let proxy = PROXY;
+  const replacement = "http://127.0.0.1:3080";
+  tunnel(ctx, { endpoint: () => proxy, onWait: () => { proxy = replacement; } });
+  const calls = [];
+  invokeHandler = async (_cmd, args) => {
+    calls.push(args.proxy);
+    if (calls.length === 1) throw "[[subs.err.fetchTunnel]]";
+    return { status: 200, body: JSON_BODY };
+  };
+  await refreshSubscription(sub.id);
+  assert.deepEqual(calls, [PROXY, replacement]);
+
+  const viaTunnel = subscriptionTunnelActive();
+  proxy = null;
+  await assert.rejects(refreshSubscription(sub.id, { viaTunnel }), { code: "stale_subscription_route" });
+  const [result] = await refreshAllSubscriptions({ viaTunnel });
+  assert.equal(result.ok, false);
+  assert.equal(calls.length, 2);
+});
+
+test("both formats share one tunnel retry and a manual refresh cannot switch to direct between them", async (ctx) => {
+  const sub = await jsonSubscription("https://panel.example/sub/formats");
+  const list = loadSubscriptions();
+  list[0].xrayJson.checkedAt = 1;
+  await saveSubscriptions(list);
+  const before = structuredClone(stored(sub.id));
+  let proxy = PROXY;
+  tunnel(ctx, { endpoint: () => proxy });
+  const calls = [];
+  invokeHandler = async (_cmd, args) => {
+    calls.push(args.format || "links");
+    if (calls.length === 2) return { status: 200, body: LINKS };
+    throw "[[subs.err.fetchInterrupted]]";
+  };
+  await assert.rejects(refreshSubscription(sub.id), error => error.transport);
+  assert.deepEqual(calls, ["links", "links", XRAY_JSON_FORMAT]);
+  assert.deepEqual(stored(sub.id), before);
+
+  calls.length = 0;
+  invokeHandler = async (_cmd, args) => {
+    calls.push(args.proxy);
+    proxy = null;
+    return { status: 200, body: LINKS };
+  };
+  await assert.rejects(refreshSubscription(sub.id), { code: "stale_subscription_route" });
+  assert.deepEqual(calls, [PROXY]);
+  assert.deepEqual(stored(sub.id), before);
+});
+
+test("a queued fourth subscription cannot start directly after the tunnel disconnects", async (ctx) => {
+  const sub = await jsonSubscription("https://panel.example/sub/queue");
+  await saveSubscriptions([1, 2, 3, 4].map(i => ({ ...sub, id: "s" + i, url: sub.url + i })));
+  let proxy = PROXY;
+  tunnel(ctx, { endpoint: () => proxy });
+  const calls = [];
+  invokeHandler = async (_cmd, args) => {
+    calls.push(args.proxy);
+    await Promise.resolve();
+    proxy = null;
+    return { status: 200, body: JSON_BODY };
+  };
+  const results = await refreshAllSubscriptions();
+  assert.deepEqual(calls, [PROXY, PROXY, PROXY]);
+  assert.deepEqual(results.map(r => r.ok), [true, true, true, false]);
+  assert.equal(results[3].error, t("subs.proxyFallbackDisabled"));
+});
+
+test("tunnel retries exclude TLS errors, the overall deadline and panel responses", async (ctx) => {
+  const sub = await jsonSubscription("https://panel.example/sub/no-retry");
+  tunnel(ctx);
+  for (const json of [{ throw: "[[subs.err.fetchTls]]" }, { throw: "[[subs.err.tooSlow]]" }, { status: 429 }, { status: 502 }]) {
+    const calls = panel({ json });
+    await assert.rejects(refreshSubscription(sub.id));
+    assert.deepEqual(calls.map(c => c.proxy), [PROXY]);
+  }
+  assert.deepEqual(diagnostics.map(event => event.reason), ["tls", "total_timeout"]);
+});
+
+test("an explicit direct retry remains opt-in and strict mode vetoes it", async (ctx) => {
+  const sub = await jsonSubscription("https://panel.example/sub/direct");
+  tunnel(ctx);
+  const options = loadOptions();
+  options.general.allowDirectSubscriptionFallback = true;
+  saveOptions(options);
+  const calls = panel({ json: { throw: "[[subs.err.fetchTimeout]]" } });
+  await assert.rejects(refreshSubscription(sub.id));
+  assert.deepEqual(calls.map(c => c.proxy), [PROXY, null]);
+  options.privacy.strictTunnel = true;
+  saveOptions(options);
+  calls.length = 0;
+  await assert.rejects(refreshSubscription(sub.id));
+  assert.deepEqual(calls.map(c => c.proxy), [PROXY, PROXY]);
+});
 
 test("сбой связи при обновлении JSON-подписки не меняет серверы на ссылки", async () => {
   const sub = await jsonSubscription("https://panel.example/sub/timeout");

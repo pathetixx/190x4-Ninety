@@ -30,6 +30,7 @@ import {
   relativeTime,
   setSubscriptionProxy,
   setSubscriptionTunnelTransit,
+  subscriptionTunnelActive,
 } from "/lib/subscriptions.js";
 import { loadOptions, getOptionsSnapshot, saveOptions, takeLegacyLanCredentials, updateOption } from "/lib/options.js";
 import { backupForUpdate, backupNow, backupSoon, restoreIfEmpty } from "/lib/state-backup.js";
@@ -2143,6 +2144,12 @@ function mutateSources(items, mutation, reason) {
   return sourceMutations.run(items, mutation, { reason });
 }
 
+// A preceding source edit may reconnect or stop the VPN while we wait in the queue.
+function prepareSubscriptionRefresh(id) {
+  const viaTunnel = subscriptionTunnelActive();
+  return () => refreshSubscription(id, { viaTunnel });
+}
+
 // A panel with a device limit returns a placeholder or a 404 instead of servers until it
 // gets a HWID. We offer to enable sending for this subscription and immediately
 // reread the list — otherwise the user is left with an empty screen.
@@ -2152,7 +2159,7 @@ async function offerHwidAndReload(id, signal) {
       subId: id,
       signal,
       toast,
-      onEnabled: () => mutateSource("sub", id, () => refreshSubscription(id), t("conn.applyingSettings")),
+      onEnabled: () => mutateSource("sub", id, prepareSubscriptionRefresh(id), t("conn.applyingSettings")),
     });
     if (!enabled) return false;
     renderProfilesView();
@@ -2613,9 +2620,10 @@ function refreshDynamicText() {
 document.getElementById("profiles-refresh-all")?.addEventListener("click", async () => {
   try {
     const subscriptions = loadSubscriptions();
+    const viaTunnel = subscriptionTunnelActive();
     const tx = await mutateSources(
       subscriptions.map(s => ({ kind: "sub", id: s.id })),
-      refreshAllSubscriptions,
+      () => refreshAllSubscriptions({ viaTunnel }),
       t("conn.applyingSettings"),
     );
     const results = tx.result;
@@ -2627,7 +2635,7 @@ document.getElementById("profiles-refresh-all")?.addEventListener("click", async
     if (failCount === 0) {
       toast(t("prof.subsRefreshOk"), "success", 1800);
     } else if (okCount > 0) {
-      toast(t("prof.subsRefreshPartial", { ok: okCount, fail: failCount }), "warn", 3200);
+      toast(t("prof.subsRefreshPartial", { ok: okCount, fail: failCount }), "warn", 6000, { desc: firstError });
     } else {
       const msg = firstError
         ? `${t("prof.subsRefreshFailed")}: ${firstError}`
@@ -2660,7 +2668,7 @@ function openSubscriptionMenu(anchor, id, opts) {
           // Changing HWID sending changes the panel's response itself — we reread the list,
           // otherwise the previous request's placeholder stays on screen.
           const apply = changes?.hwidChanged
-            ? () => refreshSubscription(id)
+            ? prepareSubscriptionRefresh(id)
             : async () => sub;
           try {
             await mutateSource("sub", id, apply, t("conn.applyingSettings"), before);
@@ -2686,7 +2694,7 @@ function openSubscriptionMenu(anchor, id, opts) {
         // otherwise a server disabled after a core refusal can't be brought back by anything except
         // clearing data. If it's still broken, the core will say so again.
         clearNodeQuarantine();
-        const tx = await mutateSource("sub", id, () => refreshSubscription(id), t("conn.applyingSettings"));
+        const tx = await mutateSource("sub", id, prepareSubscriptionRefresh(id), t("conn.applyingSettings"));
         const r = tx.result;
         toast(t("prof.toastUpdated", { srv: tn("prof.srvN", r.profiles.length) }), "success", 1800, { group });
         if (r.skipped > 0) toast(t("subs.skippedNote", { n: r.skipped }), "warn", 6000);
@@ -4260,15 +4268,15 @@ updateHeroHint();
 syncTrayMenu();
 
 // Subscription updates go through the tunnel when it's up (mixed-in, in TUN —
-// probe-in on the same port): the panel doesn't see the real IP. If it didn't work through the proxy,
-// subscriptions.js retries directly.
+// probe-in on the same port). A direct retry requires explicit opt-in.
 setSubscriptionProxy(() =>
   state === "connected" && runtimeProbeHostPort()
     ? `http://${runtimeProbeHostPort()}`
     : null
 );
 
-setSubscriptionTunnelTransit(() => state === "connecting" || state === "disconnecting");
+setSubscriptionTunnelTransit(() => state === "connecting" || state === "disconnecting"
+  || (state === "connected" && !runtimeProbeHostPort()));
 
 // ── State backup (localStorage → writable config dir) ────
 // Mutations are backed up at specific points (backupSoon in refreshProfilesSummary/settings);
@@ -4889,6 +4897,7 @@ async function silentRefreshSubs() {
     && (!strict || (state === "connected" && activeStrictPrivacyRuntime && runtimeIdentity.isCurrent(token)));
   const allowRequest = proxy => stillCurrent() && (!strict || !!proxy);
   if (!stillCurrent()) return;
+  const viaTunnel = subscriptionTunnelActive();
   const now = Date.now();
   let refreshed = 0;
   for (const s of loadSubscriptions()) {
@@ -4899,7 +4908,7 @@ async function silentRefreshSubs() {
       : SUBS_REFRESH_DEFAULT_HOURS;
     if (s.lastUpdate && now - s.lastUpdate < hours * 3600_000) continue;
     try {
-      await mutateSource("sub", s.id, () => refreshSubscription(s.id, { allowRequest }), t("conn.applyingSettings"));
+      await mutateSource("sub", s.id, () => refreshSubscription(s.id, { allowRequest, viaTunnel }), t("conn.applyingSettings"));
       refreshed++;
     } catch (e) {
       console.warn("sub auto-refresh failed", s.id, e);
