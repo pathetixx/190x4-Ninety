@@ -1,17 +1,11 @@
 name: Dependabot auto-merge
 
 on:
-  pull_request_target:
+  pull_request:
+    branches: [main]
     types: [opened, reopened, synchronize]
 
-# Dependabot's own pull_request runs get a read-only token, so the enable step
-# has to live on pull_request_target, which runs in the base-branch context with
-# a real write token. Nothing from the PR head is checked out or executed here —
-# the job only talks to the API — so the usual pull_request_target injection
-# risk does not apply.
-permissions:
-  contents: write
-  pull-requests: write
+permissions: {}
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.event.pull_request.number }}
@@ -19,7 +13,19 @@ concurrency:
 
 jobs:
   auto-merge:
-    if: github.event.pull_request.user.login == 'dependabot[bot]'
+    if: >-
+      github.repository == 'pathetixx/190x4-Ninety' &&
+      github.actor == 'dependabot[bot]' &&
+      github.event.pull_request.user.login == 'dependabot[bot]' &&
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      startsWith(github.head_ref, 'dependabot/') &&
+      !github.event.pull_request.draft &&
+      !github.event.pull_request.auto_merge
+    # Dependabot honors explicit job permissions on pull_request. Keep this
+    # job API-only: never check out or execute code from the PR.
+    permissions:
+      contents: write
+      pull-requests: write
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
@@ -29,4 +35,5 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           PR_URL: ${{ github.event.pull_request.html_url }}
-        run: gh pr merge --auto --squash "$PR_URL"
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: gh pr merge --auto --squash --match-head-commit "$HEAD_SHA" "$PR_URL"
