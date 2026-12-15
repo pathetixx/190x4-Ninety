@@ -32,6 +32,7 @@ import {
   setSubscriptionTunnelTransit,
   subscriptionTunnelActive,
 } from "/lib/subscriptions.js";
+import { createSubscriptionAutoRefresh } from "/lib/subscription-auto-refresh.js";
 import { loadOptions, getOptionsSnapshot, saveOptions, takeLegacyLanCredentials, updateOption } from "/lib/options.js";
 import { backupForUpdate, backupNow, backupSoon, restoreIfEmpty } from "/lib/state-backup.js";
 import { mountSettings } from "/lib/settings-view.js";
@@ -3610,6 +3611,9 @@ function finalizeConnected(snapshot, {
     && snapshot.mode !== "tun"
     && snapshot.killSwitchActive === true;
   setState("connected", { ping: null });
+  // A refresh can itself reconnect the active source. Never wait here for
+  // another mutation queued behind the one that established this session.
+  void subscriptionAutoRefresh.onConnected();
   return true;
 }
 
@@ -4278,6 +4282,33 @@ setSubscriptionProxy(() =>
 setSubscriptionTunnelTransit(() => state === "connecting" || state === "disconnecting"
   || (state === "connected" && !runtimeProbeHostPort()));
 
+// Subscriptions keep their own update intervals. A timer tick during a VPN
+// outage is resumed by finalizeConnected after the new session is verified.
+const subscriptionAutoRefresh = createSubscriptionAutoRefresh({
+  getConnection: () => {
+    const token = runtimeIdentity.capture();
+    const ready = state === "connected" && runtimeIdentity.isCurrent(token)
+      && runtimeSnapshotCache?.running === true
+      && runtimeEndpointMatchesGeneration(runtimeSnapshotCache, token.processGeneration);
+    return {
+      state,
+      desired: networkIntent.desired(),
+      epoch: networkIntent.epoch(),
+      idleReady: !networkBootstrapInProgress && !connectionIntentInFlight && !updateInstalling,
+      session: ready ? token : null,
+      strict: strictPrivacyRequested(),
+      strictRuntime: activeStrictPrivacyRuntime,
+    };
+  },
+  loadSubscriptions,
+  refresh: (id, options) => mutateSource("sub", id,
+    () => refreshSubscription(id, options), t("conn.applyingSettings")),
+  onRefreshed: () => {
+    refreshSubCardFromActive();
+    refreshProfilesSummary();
+  },
+});
+
 // ── State backup (localStorage → writable config dir) ────
 // Mutations are backed up at specific points (backupSoon in refreshProfilesSummary/settings);
 // a periodic tick covers keys that change outside these points
@@ -4881,46 +4912,9 @@ window.__ninetyUpdateCheck = async () => {
   if (await runUpdateCheck({ silent: false })) updateCheckSucceeded();
 };
 
-// ── Subscriptions auto-refresh ─────────────────────────────
-// A tick every 30 minutes (the first after 60 s so as not to slow down the start), but
-// each subscription is updated by ITS OWN interval: profile-update-interval from
-// the panel header, without a header — every 6 hours. Previously the header was saved
-// but ignored — everything was polled every 30 minutes. A manual "Update all"
-// still updates immediately. We don't show errors — it's a background task.
-const SUBS_REFRESH_DEFAULT_HOURS = 6;
-async function silentRefreshSubs() {
-  // Bind the entire batch to the original strict session, even if a reconnect
-  // reuses its port. A change to strict mode also invalidates a regular batch.
-  const strict = strictPrivacyRequested();
-  const token = strict ? runtimeIdentity.capture() : null;
-  const stillCurrent = () => strict === strictPrivacyRequested()
-    && (!strict || (state === "connected" && activeStrictPrivacyRuntime && runtimeIdentity.isCurrent(token)));
-  const allowRequest = proxy => stillCurrent() && (!strict || !!proxy);
-  if (!stillCurrent()) return;
-  const viaTunnel = subscriptionTunnelActive();
-  const now = Date.now();
-  let refreshed = 0;
-  for (const s of loadSubscriptions()) {
-    if (!stillCurrent()) break;
-    if (s.autoUpdate === false) continue;
-    const hours = Number(s.updateIntervalHours) > 0
-      ? Number(s.updateIntervalHours)
-      : SUBS_REFRESH_DEFAULT_HOURS;
-    if (s.lastUpdate && now - s.lastUpdate < hours * 3600_000) continue;
-    try {
-      await mutateSource("sub", s.id, () => refreshSubscription(s.id, { allowRequest, viaTunnel }), t("conn.applyingSettings"));
-      refreshed++;
-    } catch (e) {
-      console.warn("sub auto-refresh failed", s.id, e);
-    }
-  }
-  if (refreshed) {
-    refreshSubCardFromActive();
-    refreshProfilesSummary();
-  }
-}
-setTimeout(silentRefreshSubs, 60_000);
-setInterval(silentRefreshSubs, 30 * 60_000);
+// Delay the first tick to keep subscription traffic off the startup path.
+setTimeout(subscriptionAutoRefresh.tick, 60_000);
+setInterval(subscriptionAutoRefresh.tick, 30 * 60_000);
 
 // "Just now" / "N min ago" is updated every 30 s
 setInterval(refreshSubCardFromActive, 30_000);

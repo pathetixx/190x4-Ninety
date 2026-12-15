@@ -496,8 +496,9 @@ async function fetchOnRoute(request, route, allowRequest) {
       return await invokeFetch({ ...request, proxy });
     } catch (e) {
       if (!proxy || !e.transport) throw e;
-      if (!tunnelOnly && directFallbackAllowed()) {
-        checkSubscriptionRoute(allowRequest, null);
+      // A VPN-bound background job still gets its tunnel retry when the
+      // user has allowed direct fallback for interactive requests.
+      if (!tunnelOnly && directFallbackAllowed() && (!allowRequest || allowRequest(null))) {
         return invokeFetch({ ...request, proxy: null });
       }
       const retryReason = TUNNEL_RETRY_ERRORS.get(e.transportCode);
@@ -687,7 +688,7 @@ export async function addSubscriptionFromUrl(url, customName = "", intervalHours
 
   const id = uid("sub_");
   // An explicit slider choice (>0) takes priority over the panel header; 0 = "Auto" → we take
-  // the server's profile-update-interval, and without it silentRefreshSubs uses the 6 h default.
+  // the server's profile-update-interval, and without it auto-refresh uses the 6 h default.
   const hours = Number(intervalHoursOverride);
   const serverUpdateIntervalHours = info.profile_update_interval_hours ?? null;
   const updateIntervalMode = hours > 0 ? "manual" : "auto";
