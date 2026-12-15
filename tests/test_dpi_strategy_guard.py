@@ -188,6 +188,26 @@ class DpiStrategyGuardTests(unittest.TestCase):
         self.assertIn("inline Lua is not allowed", result.stderr + result.stdout)
         self.assertFalse(output.exists())
 
+    def test_wssize_fixer_accepts_only_reviewed_options(self):
+        fixer = "--lua-desync=wssize_fixer:dir=out:wsize=1:scale=1:cutoff=n3:forced_cutoff=no"
+        by_payload = "--lua-desync=wssize_fixer:forced_cutoff=tls_client_hello,http_req"
+        _, output, result = self.generate(with_profile(f"{fixer} ^\n{by_payload} ^\n"))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        args = json.loads(output.read_text(encoding="utf-8"))[0]["args"]
+        self.assertIn(fixer, args)
+        self.assertIn(by_payload, args)
+
+        for value in (
+            "pos_parse", "wssize_fixer:fool=load", "wssize_fixer:cutoff=n1-n2",
+            "wssize_fixer:forced_cutoff=bogus", "wssize_fixer:scale=15",
+            "wssize_fixer:wsize=65536", "wssize_fixer:dir", "fake:cutoff=n3",
+        ):
+            with self.subTest(value=value):
+                _, output, result = self.generate(with_profile(f"--lua-desync={value} ^\n"))
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("unsafe/unknown winws2 argument", result.stderr + result.stdout)
+                self.assertFalse(output.exists())
+
     def test_code_running_desync_functions_are_rejected(self):
         for desync in (
             "--lua-desync=luaexec:code=os.exit()",
