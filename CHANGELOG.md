@@ -6,6 +6,28 @@ Every release, newest first — the same notes the app shows in its update windo
 
 Все релизы, свежие сверху — те же заметки, что приложение показывает в окне обновления.
 
+## v0.23.0 — 2026-12-15
+
+## English
+
+- If the VPN drops unexpectedly, Ninety pauses automatic subscription refreshes until the VPN reconnects.
+- If you manually refresh one or all subscriptions after a VPN drop, Ninety warns that a direct request will reveal your real IP address to providers and asks for confirmation.
+- After a brief connection failure, Ninety retries the subscription refresh once through the VPN.
+- If only some subscriptions refresh successfully, the notification now shows the first error.
+- The log now records connection errors during subscription refreshes over the VPN without including the subscription URL or device ID.
+- Confirmation dialogs now focus the Cancel button by default.
+- The DPI bypass engine has been updated to zapret2 1.0.9 and now supports custom strategies that use `wssize_fixer`.
+
+## Русский
+
+- Если VPN неожиданно отключился, Ninety откладывает автоматическое обновление подписок до восстановления соединения.
+- При ручном обновлении одной или всех подписок после обрыва VPN Ninety предупреждает, что при прямом запросе провайдеры увидят ваш реальный IP-адрес, и просит подтверждения.
+- При кратковременном сбое связи Ninety один раз повторяет запрос на обновление подписки через VPN.
+- Если обновилась только часть подписок, в уведомлении теперь видна первая ошибка.
+- Ninety записывает в журнал ошибки связи при обновлении подписок через VPN без ссылок на подписки и идентификатора устройства.
+- В окнах подтверждения по умолчанию выбрана кнопка «Отмена».
+- Движок обхода DPI обновлён до zapret2 1.0.9 и теперь поддерживает пользовательские стратегии с `wssize_fixer`.
+
 ## v0.22.0 — 2026-12-12
 
 ## English
