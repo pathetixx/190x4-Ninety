@@ -1,1 +1,1 @@
-zapret2 v1.0.8
+zapret2 v1.0.9

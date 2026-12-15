@@ -43,7 +43,7 @@ pub(super) const LUA_FILES: [&str; 5] = [
 /// Deliberately absent: luaexec (runs Lua from an argument), orchestrate and
 /// the other orchestrators (call functions by name), tls_client_hello_clone
 /// (writes a variable named by an argument) and the debug helpers.
-pub(super) const DESYNC_FUNCS: [(&str, &str); 28] = [
+pub(super) const DESYNC_FUNCS: [(&str, &str); 29] = [
     ("drop", "zapret-antidpi.lua"),
     ("send", "zapret-antidpi.lua"),
     ("pktmod", "zapret-antidpi.lua"),
@@ -56,6 +56,7 @@ pub(super) const DESYNC_FUNCS: [(&str, &str); 28] = [
     ("synack", "zapret-antidpi.lua"),
     ("wsize", "zapret-antidpi.lua"),
     ("wssize", "zapret-antidpi.lua"),
+    ("wssize_fixer", "zapret-antidpi.lua"),
     ("syndata", "zapret-antidpi.lua"),
     ("rst", "zapret-antidpi.lua"),
     ("fake", "zapret-antidpi.lua"),
@@ -351,10 +352,23 @@ pub(super) fn check_desync(value: &str) -> Result<(), DesyncError> {
             Some((key, val)) => (key, Some(val)),
             None => (part, None),
         };
-        if !DESYNC_KEYS.contains(&key) {
+        let val_text = val.unwrap_or_default();
+        // Keep the new cutoff options local to the function that consumes them.
+        if func == "wssize_fixer" {
+            let valid = match key {
+                "dir" => matches!(val_text, "in" | "out" | "any"),
+                "wsize" => bounded_int(val_text, 0, 65535),
+                "scale" => bounded_int(val_text, 0, 14),
+                "cutoff" => matches!(val_text, "a" | "x") || range_pos(val_text),
+                "forced_cutoff" => val_text == "no" || valid_payload(val_text),
+                _ => return Err(DesyncError::Key),
+            };
+            if !valid {
+                return Err(DesyncError::Value);
+            }
+        } else if !DESYNC_KEYS.contains(&key) {
             return Err(DesyncError::Key);
         }
-        let val_text = val.unwrap_or_default();
         if val_text.len() > 256
             || !val_text.bytes().all(|b| {
                 b.is_ascii_alphanumeric() || matches!(b, b'_' | b'.' | b',' | b'+' | b'=' | b'-')
@@ -1353,6 +1367,8 @@ mod tests {
             "--in-range=x",
             "--out-range=a",
             "--lua-init=@%LUA%zapret-antidpi.lua",
+            "--lua-desync=wssize_fixer:dir=out:wsize=1:scale=1:cutoff=n3:forced_cutoff=no",
+            "--lua-desync=wssize_fixer:forced_cutoff=tls_client_hello,http_req",
             "--lua-desync=fake:blob=quic_google:repeats=6",
             "--lua-desync=fake:blob=tls_sferum:tls_mod=rnd,dupsid,sni=www.google.com:tcp_ts=-600000:repeats=4",
             "--lua-desync=multisplit:pos=2,sld+2,midsld+2,endhost-3:seqovl=717:seqovl_pattern=tls_google2:ip_id=zero",
@@ -1384,6 +1400,14 @@ mod tests {
             "--lua-init=os.execute('x')",
             "--lua-desync=luaexec:code=os.execute",
             "--lua-desync=orchestrate",
+            "--lua-desync=pos_parse",
+            "--lua-desync=wssize_fixer:fool=load",
+            "--lua-desync=wssize_fixer:cutoff=n1-n2",
+            "--lua-desync=wssize_fixer:forced_cutoff=bogus",
+            "--lua-desync=wssize_fixer:scale=15",
+            "--lua-desync=wssize_fixer:wsize=65536",
+            "--lua-desync=wssize_fixer:dir",
+            "--lua-desync=fake:cutoff=n3",
             "--lua-desync=fake:fool=x",
             "--lua-desync=fake:ipfrag=x",
             "--lua-desync=fake:blob=a b",

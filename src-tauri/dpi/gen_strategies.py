@@ -115,7 +115,7 @@ LUA_FILES = {
 DESYNC_FUNCS = {
     "drop", "send", "pktmod", "pass",
     "http_domcase", "http_hostcase", "http_methodeol", "http_unixeol",
-    "synack_split", "synack", "wsize", "wssize", "syndata", "rst",
+    "synack_split", "synack", "wsize", "wssize", "wssize_fixer", "syndata", "rst",
     "fake", "multisplit", "multidisorder", "multidisorder_legacy",
     "hostfakesplit", "fakedsplit", "fakeddisorder", "tcpseg", "oob",
     "udplen", "dht_dn", "quic_upgrade", "wssize_first_retry", "wssize_compensate",
@@ -182,6 +182,21 @@ def valid_ports(value, placeholder):
     return True
 
 
+def valid_wssize_fixer_arg(key, value):
+    # Keep the new cutoff options local to the function that consumes them.
+    if key == "dir":
+        return value in {"in", "out", "any"}
+    if key == "wsize":
+        return bounded_int(value, 0, 65535)
+    if key == "scale":
+        return bounded_int(value, 0, 14)
+    if key == "cutoff":
+        return bool(re.fullmatch(r"[ax]|[ndbsp][0-9]{1,10}", value))
+    if key == "forced_cutoff":
+        return value == "no" or all(kind in PAYLOAD_TYPES for kind in value.split(","))
+    return False
+
+
 def valid_desync(value):
     func, _, params = value.partition(":")
     if not FUNC_NAME.fullmatch(func) or func not in DESYNC_FUNCS:
@@ -193,9 +208,12 @@ def valid_desync(value):
         return False
     for part in parts:
         key, sep, val = part.partition("=")
-        if not DESYNC_KEY.fullmatch(key) or key not in DESYNC_KEYS:
+        if not DESYNC_KEY.fullmatch(key) or not DESYNC_VALUE.fullmatch(val):
             return False
-        if not DESYNC_VALUE.fullmatch(val):
+        if func == "wssize_fixer":
+            if not valid_wssize_fixer_arg(key, val):
+                return False
+        elif key not in DESYNC_KEYS:
             return False
         if key in BLOB_REF_KEYS and sep and not (BLOB_NAME.fullmatch(val) or SAFE_HEX.fullmatch(val)):
             return False
