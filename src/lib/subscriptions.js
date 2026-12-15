@@ -478,7 +478,8 @@ async function fetchOnRoute(request, route, allowRequest) {
   while (true) {
     let proxy = subscriptionProxy();
     route.viaTunnel ||= subscriptionTunnelActive(proxy);
-    const tunnelOnly = route.viaTunnel && (route.retried || !directFallbackAllowed());
+    const tunnelOnly = (route.viaTunnel && (route.retried || !directFallbackAllowed()))
+      || (route.allowDirect && !route.allowDirect());
     // A reconnect may finish while the refresh is waiting. Going idle instead
     // must never turn this request into a direct one.
     if (tunnelOnly && !proxy) {
@@ -496,10 +497,13 @@ async function fetchOnRoute(request, route, allowRequest) {
       return await invokeFetch({ ...request, proxy });
     } catch (e) {
       if (!proxy || !e.transport) throw e;
-      // A VPN-bound background job still gets its tunnel retry when the
-      // user has allowed direct fallback for interactive requests.
       if (!tunnelOnly && directFallbackAllowed() && (!allowRequest || allowRequest(null))) {
-        return invokeFetch({ ...request, proxy: null });
+        // The proxy may fail before the UI learns that the core died. Check
+        // locally before using a saved opt-in, then recheck the user's intent.
+        const live = !route.allowDirect || await rawInvoke("singbox_running").catch(() => false);
+        if (live && directFallbackAllowed() && (!route.allowDirect || route.allowDirect())) {
+          return invokeFetch({ ...request, proxy: null });
+        }
       }
       const retryReason = TUNNEL_RETRY_ERRORS.get(e.transportCode);
       if (!route.retried && retryReason) {
@@ -605,10 +609,10 @@ export function preferXrayJson(linkProfiles, jsonProfiles) {
  * a JSON subscription for links that can't reach its servers.
  * @returns {{info: object, parsed: object, xrayJson: {use: boolean, checkedAt: number, v: number}|null}}
  */
-async function fetchRemoteSubscription(url, { viaTunnel, ...options }, state = null, now = Date.now()) {
+async function fetchRemoteSubscription(url, { viaTunnel, allowDirect, ...options }, state = null, now = Date.now()) {
   // Capture before resolving HWID. Both formats share one retry and the
   // requirement to stay on VPN if it disappears between requests.
-  const route = { viaTunnel: viaTunnel || subscriptionTunnelActive(), retried: false };
+  const route = { viaTunnel: viaTunnel || subscriptionTunnelActive(), allowDirect, retried: false };
   const fetchOptions = { ...options, route };
   const known = state && typeof state === "object" ? state : null;
   // A "yes" stays valid across rule versions (newer rules only accept more), while
@@ -730,13 +734,13 @@ export async function addSubscriptionFromUrl(url, customName = "", intervalHours
 /**
  * Updates an existing subscription.
  */
-export async function refreshSubscription(id, { allowRequest, viaTunnel } = {}) {
+export async function refreshSubscription(id, { allowRequest, viaTunnel, allowDirect } = {}) {
   const cur = loadSubscriptions().find(s => s.id === id);
   if (!cur) throw new Error(t("subs.notFound"));
 
   const { info, parsed, xrayJson } = await fetchRemoteSubscription(
     cur.url,
-    { hwid: !!cur.hwid, scopedHwid: subscriptionUsesScopedHwid(cur), allowRequest, viaTunnel },
+    { hwid: !!cur.hwid, scopedHwid: subscriptionUsesScopedHwid(cur), allowRequest, viaTunnel, allowDirect },
     cur.xrayJson,
   );
   // A late response from a previous session must not replace the live list.
@@ -833,11 +837,12 @@ async function allSettledLimit(items, limit, fn) {
 // Limited parallelism: a sequential pass added up network timeouts,
 // and Promise.all over all subscriptions created a burst with big lists. There are no races for
 // localStorage — each refresh rereads the list after its own await.
-export async function refreshAllSubscriptions({ viaTunnel } = {}) {
+export async function refreshAllSubscriptions({ viaTunnel, allowDirect } = {}) {
   const list = loadSubscriptions();
   // Later workers may start after the VPN has disconnected.
   viaTunnel ||= subscriptionTunnelActive();
-  const settled = await allSettledLimit(list, REFRESH_ALL_CONCURRENCY, s => refreshSubscription(s.id, { viaTunnel }));
+  const settled = await allSettledLimit(list, REFRESH_ALL_CONCURRENCY,
+    s => refreshSubscription(s.id, { viaTunnel, allowDirect }));
   return settled.map((r, i) => r.status === "fulfilled"
     ? { id: list[i].id, ok: true, count: r.value.profiles.length }
     : { id: list[i].id, ok: false, error: r.reason?.message || String(r.reason) });

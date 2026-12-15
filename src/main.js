@@ -30,9 +30,9 @@ import {
   relativeTime,
   setSubscriptionProxy,
   setSubscriptionTunnelTransit,
-  subscriptionTunnelActive,
 } from "/lib/subscriptions.js";
 import { createSubscriptionAutoRefresh } from "/lib/subscription-auto-refresh.js";
+import { prepareManualRefresh } from "/lib/subscription-manual-refresh.js";
 import { loadOptions, getOptionsSnapshot, saveOptions, takeLegacyLanCredentials, updateOption } from "/lib/options.js";
 import { backupForUpdate, backupNow, backupSoon, restoreIfEmpty } from "/lib/state-backup.js";
 import { mountSettings } from "/lib/settings-view.js";
@@ -2145,22 +2145,16 @@ function mutateSources(items, mutation, reason) {
   return sourceMutations.run(items, mutation, { reason });
 }
 
-// A preceding source edit may reconnect or stop the VPN while we wait in the queue.
-function prepareSubscriptionRefresh(id) {
-  const viaTunnel = subscriptionTunnelActive();
-  return () => refreshSubscription(id, { viaTunnel });
-}
-
 // A panel with a device limit returns a placeholder or a 404 instead of servers until it
 // gets a HWID. We offer to enable sending for this subscription and immediately
 // reread the list — otherwise the user is left with an empty screen.
-async function offerHwidAndReload(id, signal) {
+async function offerHwidAndReload(id, signal, refreshOptions) {
   try {
     const enabled = await handleHwidSignal({
       subId: id,
       signal,
       toast,
-      onEnabled: () => mutateSource("sub", id, prepareSubscriptionRefresh(id), t("conn.applyingSettings")),
+      onEnabled: () => mutateSource("sub", id, () => refreshSubscription(id, refreshOptions), t("conn.applyingSettings")),
     });
     if (!enabled) return false;
     renderProfilesView();
@@ -2621,10 +2615,12 @@ function refreshDynamicText() {
 document.getElementById("profiles-refresh-all")?.addEventListener("click", async () => {
   try {
     const subscriptions = loadSubscriptions();
-    const viaTunnel = subscriptionTunnelActive();
+    if (!subscriptions.length) return;
+    const options = await prepareManualRefresh(subscriptionConnection, { all: true });
+    if (!options) return;
     const tx = await mutateSources(
       subscriptions.map(s => ({ kind: "sub", id: s.id })),
-      () => refreshAllSubscriptions({ viaTunnel }),
+      () => refreshAllSubscriptions(options),
       t("conn.applyingSettings"),
     );
     const results = tx.result;
@@ -2668,10 +2664,9 @@ function openSubscriptionMenu(anchor, id, opts) {
         onSaved: async (changes) => {
           // Changing HWID sending changes the panel's response itself — we reread the list,
           // otherwise the previous request's placeholder stays on screen.
-          const apply = changes?.hwidChanged
-            ? prepareSubscriptionRefresh(id)
-            : async () => sub;
           try {
+            const options = changes?.hwidChanged ? await prepareManualRefresh(subscriptionConnection) : null;
+            const apply = options ? () => refreshSubscription(id, options) : async () => sub;
             await mutateSource("sub", id, apply, t("conn.applyingSettings"), before);
           } catch (err) {
             toast(t("prof.toastErr", { err: err?.message || err }), "error", 2800);
@@ -2689,20 +2684,23 @@ function openSubscriptionMenu(anchor, id, opts) {
       // Through a slow tunnel the fetch can take a while: without a sign of life the
       // click looked lost until the error arrived. The result replaces this toast.
       const group = `sub-refresh:${id}`;
-      toast(t("subs.refreshing"), "info", 0, { group, connecting: true });
+      let options;
       try {
+        options = await prepareManualRefresh(subscriptionConnection);
+        if (!options) return;
+        toast(t("subs.refreshing"), "info", 0, { group, connecting: true });
         // A manual update is also a "try again": we lift the quarantine,
         // otherwise a server disabled after a core refusal can't be brought back by anything except
         // clearing data. If it's still broken, the core will say so again.
         clearNodeQuarantine();
-        const tx = await mutateSource("sub", id, prepareSubscriptionRefresh(id), t("conn.applyingSettings"));
+        const tx = await mutateSource("sub", id, () => refreshSubscription(id, options), t("conn.applyingSettings"));
         const r = tx.result;
         toast(t("prof.toastUpdated", { srv: tn("prof.srvN", r.profiles.length) }), "success", 1800, { group });
         if (r.skipped > 0) toast(t("subs.skippedNote", { n: r.skipped }), "warn", 6000);
-        await offerHwidAndReload(id, r.hwidSignal);
+        await offerHwidAndReload(id, r.hwidSignal, options);
       } catch (err) {
         toast(t("prof.toastErr", { err: err?.message || err }), "error", 6000, { group });
-        await offerHwidAndReload(id, err?.hwid);
+        await offerHwidAndReload(id, err?.hwid, options);
       }
       renderProfilesView();
       refreshSubCardFromActive();
@@ -4282,24 +4280,28 @@ setSubscriptionProxy(() =>
 setSubscriptionTunnelTransit(() => state === "connecting" || state === "disconnecting"
   || (state === "connected" && !runtimeProbeHostPort()));
 
+function subscriptionConnection() {
+  const token = runtimeIdentity.capture();
+  const ready = state === "connected" && runtimeIdentity.isCurrent(token)
+    && runtimeSnapshotCache?.running === true
+    && runtimeEndpointMatchesGeneration(runtimeSnapshotCache, token.processGeneration);
+  return {
+    state,
+    desired: networkIntent.desired(),
+    epoch: networkIntent.epoch(),
+    attempt: connectAttempts.current(),
+    idleReady: !networkBootstrapInProgress && !connectionIntentInFlight && !updateInstalling,
+    session: ready ? token : null,
+    strict: strictPrivacyRequested(),
+    strictRuntime: activeStrictPrivacyRuntime,
+    guarded: strictFailClosedLatched || ordinaryFailClosedLatched,
+  };
+}
+
 // Subscriptions keep their own update intervals. A timer tick during a VPN
 // outage is resumed by finalizeConnected after the new session is verified.
 const subscriptionAutoRefresh = createSubscriptionAutoRefresh({
-  getConnection: () => {
-    const token = runtimeIdentity.capture();
-    const ready = state === "connected" && runtimeIdentity.isCurrent(token)
-      && runtimeSnapshotCache?.running === true
-      && runtimeEndpointMatchesGeneration(runtimeSnapshotCache, token.processGeneration);
-    return {
-      state,
-      desired: networkIntent.desired(),
-      epoch: networkIntent.epoch(),
-      idleReady: !networkBootstrapInProgress && !connectionIntentInFlight && !updateInstalling,
-      session: ready ? token : null,
-      strict: strictPrivacyRequested(),
-      strictRuntime: activeStrictPrivacyRuntime,
-    };
-  },
+  getConnection: subscriptionConnection,
   loadSubscriptions,
   refresh: (id, options) => mutateSource("sub", id,
     () => refreshSubscription(id, options), t("conn.applyingSettings")),

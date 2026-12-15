@@ -67,6 +67,6 @@ export function openConfirmModal({
     document.addEventListener("keydown", onKey);
     cleanup = () => document.removeEventListener("keydown", onKey);
 
-    setTimeout(() => root.querySelector("[data-confirm-cancel]")?.focus(), 30);
+    setTimeout(() => root.querySelector("button[data-confirm-cancel]")?.focus(), 30);
   });
 }
