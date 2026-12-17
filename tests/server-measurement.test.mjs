@@ -60,7 +60,9 @@ test("bounded idle batches deduplicate tags and count only the current valid ans
   });
   assert.deepEqual(calls, [["measure_idle_servers", 24], ["measure_idle_servers", 1]]);
   assert.deepEqual(progress, [{ done: 24, alive: 1, total: 25 }, { done: 25, alive: 2, total: 25 }]);
-  assert.deepEqual(summary, { alive: 2, total: 25, skipped: 0 });
+  // A missing entry is untested. Explicit timeouts (0 and 65535) are answers
+  // from the engine and count towards completed checks.
+  assert.deepEqual(summary, { alive: 2, total: 25, skipped: 21 });
 });
 
 test("one rejected config does not hide the rest of the batch or the next server", async () => {
@@ -78,18 +80,127 @@ test("one rejected config does not hide the rest of the batch or the next server
   assert.equal(results.at(-1).tag, "node-24");
 });
 
-test("retry budget is shared, and refused or cancelled checks cannot trigger retries", async () => {
+test("issue 6: clustered and scattered rejections do not hide healthy neighbours", async () => {
+  for (const bad of [
+    [4, 34, 71],
+    [0, 24, 48, 72, 96, 120, 144, 168, 192],
+    [0, 6, 12, 18],
+    [0, 1, 2, 3, 4, 5, 6, 7, 8],
+    [0, 2, 4, 6, 8, 10, 12, 14, 16],
+  ]) {
+    const invalid = new Set(bad.map(i => "node-" + i));
+    const samples = [];
+    const result = await measureServers({
+      ...base, nodes: rows(200), retryUnanswered: true,
+      invoke: async (_, { spec }) => {
+        if (spec.outbounds.some(o => invalid.has(o.tag))) throw "probe_rejected";
+        return Object.fromEntries(spec.outbounds.map(o => [o.tag, 73]));
+      },
+      onResults: part => samples.push(...part),
+    });
+    assert.deepEqual(result, { alive: 200 - bad.length, total: 200, skipped: bad.length });
+    assert.equal(samples.length, 200);
+    assert.deepEqual(new Set(samples.filter(s => s.delay === null).map(s => s.tag)), invalid);
+  }
+});
+
+test("consecutive engine failures stay bounded per batch and unrelated batches still run", async () => {
   let calls = 0;
   const summary = await measureServers({
-    ...base, nodes: rows(48), invoke: async () => { calls++; throw "probe_rejected"; },
+    ...base, nodes: rows(49), retryUnanswered: true,
+    invoke: async (_, { spec }) => {
+      calls++;
+      if (spec.outbounds[0].tag === "node-48") return { "node-48": 81 };
+      throw "probe_rejected";
+    },
   });
-  assert.deepEqual(summary, { alive: 0, total: 48, skipped: 48 });
+  assert.deepEqual(summary, { alive: 1, total: 49, skipped: 48 });
   assert.ok(calls <= 18);
   calls = 0;
   await assert.rejects(measureServers({
     ...base, nodes: rows(25), invoke: async () => { calls++; throw "probe_unavailable"; },
   }), error => error === "probe_unavailable");
   assert.equal(calls, 1);
+});
+
+test("a second pass retries only timeouts, in smaller batches, with one final sample per tag", async () => {
+  const calls = [], progress = [], samples = [];
+  const summary = await measureServers({
+    ...base, nodes: rows(24), retryUnanswered: true,
+    invoke: async (_, { spec }) => {
+      const tags = spec.outbounds.map(o => o.tag);
+      calls.push(tags);
+      if (calls.length === 1) {
+        return Object.fromEntries(tags.slice(0, -1).map((tag, i) => [tag, i === 0 ? 50 : i === 1 ? 65535 : 0]));
+      }
+      return Object.fromEntries(tags.map(tag => [tag, tag === "node-2" ? 0 : 72]));
+    },
+    onResults(part, step) {
+      samples.push(...part);
+      progress.push(step);
+    },
+  });
+  assert.deepEqual(calls.map(c => c.length), [24, 8, 8, 6]);
+  assert.deepEqual(calls.slice(1).flat(), calls[0].slice(1, -1));
+  assert.deepEqual(progress.map(p => [p.done, p.retryTotal]), [[24, undefined], [0, 22], [8, 22], [16, 22], [22, 22]]);
+  assert.deepEqual(summary, { alive: 22, total: 24, skipped: 1 });
+  assert.equal(samples.length, 24);
+  assert.equal(new Set(samples.map(s => s.tag)).size, 24);
+  assert.deepEqual(samples.filter(s => s.delay === 0), [{ tag: "node-2", delay: 0 }]);
+  assert.deepEqual(samples.filter(s => s.delay === null), [{ tag: "node-23", delay: null }]);
+});
+
+test("manual single tests run once and cancellation between passes prevents a restart", async () => {
+  let calls = 0, active = true;
+  const invoke = async () => { calls++; return { proxy: 0 }; };
+  assert.deepEqual(await measureServers({ ...base, invoke }), { alive: 0, total: 1, skipped: 0 });
+  assert.equal(calls, 1);
+  assert.equal(await measureServers({
+    ...base, invoke, retryUnanswered: true, current: () => active,
+    onResults: (_, step) => { if (step.retryTotal) active = false; },
+  }), null);
+  assert.equal(calls, 2);
+});
+
+test("a retry startup rejection preserves the first no-reply result", async () => {
+  let calls = 0;
+  const samples = [];
+  const summary = await measureServers({
+    ...base, retryUnanswered: true,
+    invoke: async () => {
+      if (++calls === 1) return { proxy: 0 };
+      throw "probe_rejected";
+    },
+    onResults: part => samples.push(...part),
+  });
+  assert.equal(calls, 2);
+  assert.deepEqual(samples, [{ tag: "proxy", delay: 0 }]);
+  assert.deepEqual(summary, { alive: 0, total: 1, skipped: 0 });
+});
+
+test("the connected retry uses fewer live workers and keeps the original session", async () => {
+  const session = { processGeneration: 6 };
+  const seen = new Set();
+  let workers = 0, maxRetry = 0;
+  const result = await measureServers({
+    ...base, nodes: rows(24), retryUnanswered: true,
+    connection: { state: "connected", session },
+    invoke: () => assert.fail("unexpected idle command"),
+    testNode: async (tag, { token }) => {
+      assert.equal(token, session);
+      if (!seen.has(tag)) {
+        seen.add(tag);
+        return { delay: tag === "node-1" ? 23 : 0 };
+      }
+      assert.notEqual(tag, "node-1");
+      maxRetry = Math.max(maxRetry, ++workers);
+      await Promise.resolve();
+      workers--;
+      return { delay: 44 };
+    },
+  });
+  assert.deepEqual(result, { alive: 24, total: 24, skipped: 0 });
+  assert.equal(maxRetry, 8);
 });
 
 test("bridges use planned loopback ports and cancellation during planning starts nothing", async () => {

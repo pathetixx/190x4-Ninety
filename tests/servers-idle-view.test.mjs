@@ -10,6 +10,7 @@ class FakeElement {
   innerHTML = "";
   addEventListener(name, callback) { (this.handlers[name] ??= []).push(callback); }
   removeEventListener() {}
+  closest() { return null; }
   setAttribute() {}
   querySelector() { return null; }
   querySelectorAll() { return []; }
@@ -31,7 +32,7 @@ test("issue 6: disconnected source switch, measure one, measure all and select f
   const screen = new FakeElement(), grid = new FakeElement(), all = new FakeElement();
   const elements = {
     "proxies-grid": grid, "proxies-meta": new FakeElement(), "proxies-test": all,
-    "proxies-rec": new FakeElement(),
+    "proxies-rec": new FakeElement(), "proxies-q": new FakeElement(),
   };
   let menu = null;
   globalThis.Element = FakeElement;
@@ -41,17 +42,21 @@ test("issue 6: disconnected source switch, measure one, measure all and select f
     getElementById: key => elements[key] ?? null,
     querySelector: () => screen,
   });
-  const calls = [], toasts = [];
+  const calls = [], toasts = [], progress = [];
+  const meta = elements["proxies-meta"];
   let strict = false, release;
   let answer = 42;
   async function invoke(cmd, args) {
     calls.push(cmd);
     if (cmd === "cancel_idle_measurement") return;
     if (cmd !== "measure_idle_servers") throw new Error("Unexpected command");
+    progress.push(meta.textContent);
     const { outbounds } = args.spec;
     if (answer === "reject-b" && outbounds.some(o => o.server === "b.invalid")) throw "probe_rejected";
     if (answer === null) await new Promise(resolve => { release = resolve; });
-    return { [outbounds[0].tag]: answer === "reject-b" ? 51 : answer };
+    return Object.fromEntries(outbounds.map(o => [
+      o.tag, answer === "reject-b" ? 51 : o.server === "b.invalid" && o.tag !== "proxy" ? 0 : answer,
+    ]));
   }
   globalThis.window = Object.assign(new EventTarget(), { innerHeight: 640, innerWidth: 950 });
   const store = await import("/lib/profile-store.js");
@@ -63,6 +68,7 @@ test("issue 6: disconnected source switch, measure one, measure all and select f
   globalThis.window.__TAURI__ = { core: { invoke } };
   const view = await import("/lib/proxies-view.js");
   const { getActiveSource } = await import("/lib/singbox.js");
+  const { getProbeHistory } = await import("/lib/delay-history.js");
   const { getRememberedProxySelection } = await import("/lib/proxy-selection.js");
   let liveEvents = 0;
   globalThis.window.addEventListener("ninety:node-changed", () => { liveEvents++; });
@@ -99,6 +105,11 @@ test("issue 6: disconnected source switch, measure one, measure all and select f
   assert.doesNotMatch(grid.innerHTML, />42<span/);
   await all.click();
   assert.deepEqual(toasts.at(-1), ["warn", "1 of 2 responding"]);
+  assert.equal(progress.at(-1), "rechecking 0 of 1 · 1 of 2 responding");
+  assert.equal(meta.textContent, "1 of 2 responding · no reply from 1");
+  assert.match(grid.innerHTML, /data-no-reply/);
+  const second = view.nodesFromSource()[1].clashTag;
+  assert.deepEqual(getProbeHistory(getActiveSource(), second), [0]);
   const tag = view.nodesFromSource()[0].clashTag;
   await open(tag);
   await choose("pin");
@@ -108,11 +119,18 @@ test("issue 6: disconnected source switch, measure one, measure all and select f
   answer = 0;
   await all.click();
   assert.deepEqual(toasts.at(-1), ["error", "0 of 2 responding"]);
+  assert.equal(meta.textContent, "0 of 2 responding · no reply from 2");
+  assert.deepEqual(getProbeHistory(getActiveSource(), second), [0, 0]);
   assert.doesNotMatch(grid.innerHTML, />42<span/);
 
+  const search = elements["proxies-q"];
+  search.value = "a.invalid";
+  await search.fire("input", { target: search });
+  assert.match(meta.textContent, /no reply from 2/);
   answer = null;
   const old = all.click();
   assert.equal(all.disabled, true);
+  assert.equal(meta.textContent, "checked 0 of 2 · 0 responding");
   view.resetProxiesViewForSourceChange();
   assert.equal(calls.at(-1), "cancel_idle_measurement");
   answer = 95;
@@ -121,11 +139,17 @@ test("issue 6: disconnected source switch, measure one, measure all and select f
   assert.equal(all.disabled, false);
   assert.doesNotMatch(grid.innerHTML, />95<span/);
   assert.equal(toasts.length, 2);
-  assert.deepEqual(calls, [...Array(4).fill("measure_idle_servers"), "cancel_idle_measurement"]);
+  assert.deepEqual(calls, [...Array(7).fill("measure_idle_servers"), "cancel_idle_measurement"]);
+  search.value = "";
+  await search.fire("input", { target: search });
 
   answer = "reject-b";
   await all.click();
   assert.deepEqual(toasts.at(-1), ["warn", "1 of 2 responded. Couldn't test 1."]);
+  assert.equal(meta.textContent, "1 of 2 responding · couldn’t test 1");
+  assert.match(grid.innerHTML, /data-skipped/);
+  assert.doesNotMatch(grid.innerHTML, /data-no-reply/);
+  assert.deepEqual(getProbeHistory(getActiveSource(), second), [0, 0]);
   assert.match(grid.innerHTML, />51<span/);
   const commandCount = calls.length;
 

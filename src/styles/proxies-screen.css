@@ -8,6 +8,23 @@
 
 .screen[data-view="proxies"] { position: relative; }
 
+/* The status owns a full row, even when the toolbar fits beside the title. */
+.screen[data-view="proxies"] .screen__head { flex-wrap: wrap; row-gap: 6px; }
+.screen[data-view="proxies"] .screen__actions {
+  max-width: 100%; flex-wrap: wrap; align-items: center;
+}
+.screen[data-view="proxies"] .screen__body {
+  overflow: hidden auto; scroll-padding-top: 28px;
+  scrollbar-width: thin; scrollbar-color: var(--overlay-3) transparent;
+}
+#proxies-meta {
+  display: flex; align-items: baseline; flex: 0 0 100%; max-width: 100%; min-width: 0;
+  overflow-wrap: anywhere; text-wrap: balance; font-variant-numeric: tabular-nums;
+}
+.screen__sub-pin { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: pre; }
+.screen__sub-rest { flex: none; max-width: 100%; white-space: pre-wrap; }
+.nt-row .n-ping[data-skipped] { color: var(--warn); }
+
 /* ── recommendations ── */
 .rec { margin-bottom: 18px; }
 .rec__head { display: flex; align-items: center; gap: 9px; padding: 0 2px 7px; }
@@ -64,9 +81,6 @@
   grid-template-columns: 20px minmax(0, 1fr) 128px 78px 52px 62px 24px 28px;
   gap: 12px; align-items: center; height: 28px; padding: 0 12px 0 16px;
   background: var(--ink-0); border-bottom: 1px solid var(--line-2);
-  /* .content scrolls and has a top padding: without this fill rows
-     would slide into the gap ABOVE the sticky header. */
-  box-shadow: 0 -18px 0 0 var(--ink-0);
 }
 .nt__h { background: none; border: 0; padding: 0; cursor: pointer; display: inline-flex; align-items: center; gap: 4px; transition: color .14s var(--ease-out); }
 .nt__h:hover, .nt__h[data-sorted="true"] { color: var(--text-mid); }
@@ -139,10 +153,14 @@
 /* ── narrow window: we sacrifice columns in order of increasing value,
       the server name is never shortened ── */
 .content { container-type: inline-size; container-name: app; }
+@container app (max-width: 680px) {
+  .screen[data-view="proxies"] .screen__actions { flex-basis: 100%; }
+  .screen[data-view="proxies"] .n-search { flex: 1 1 120px; }
+  .rec__head { flex-wrap: wrap; }
+}
 @container app (max-width: 620px) {
   .nt__head, .nt-row { grid-template-columns: 20px minmax(0,1fr) 78px 52px 62px 24px 28px; }
   .nt__h[data-k="host"], .nt-row__host { display: none; }
-  .n-search { flex: 1 1 120px; }
   .n-search__k { display: none; }
   #proxies-test span { display: none; }
   #proxies-test { padding: 0 9px; }
@@ -151,25 +169,11 @@
   .nt__head, .nt-row { grid-template-columns: 20px minmax(0,1fr) 52px 62px 24px 28px; }
   .nt__h[data-k="tr"], .nt-row__tr { display: none; }
   .rec-row { grid-template-columns: 20px minmax(0,1fr) 58px; }
-  .rec-row .n-spark { display: none; }
+  /* Keep the latency column aligned even before there is a sparkline. */
+  .rec-row > :nth-child(3) { display: none; }
 }
 
 /* .prox, .prox__flag-img, .prox__flag-fallback deliberately have no styles:
    the first is a hook for delegated handlers (closest(".prox")), the other two are
    anchors for replacing a broken flag (attachFlagFallbacks). The styling comes
    from .n-flag; the classes must not be removed as "dead". */
-
-/* The screen subtitle is one line: providers' names are long, and wrapping
-   grew the header and shifted the table. We take all the available width (the max-width from
-   .screen__sub isn't needed here — the header already shares space with the buttons via flex), and
-   truncate when space actually runs out: only the server name shrinks, the responding
-   counter stays whole. */
-.screen[data-view="proxies"] .screen__sub {
-  display: flex; align-items: baseline; min-width: 0; max-width: none;
-  white-space: nowrap;
-}
-/* pre, not nowrap: the separator comes from the catalog together with spaces
-   ("{pin} · {alive}"), and a leading space at the start of a flex item would collapse,
-   gluing the name to the dot. */
-.screen__sub-pin { overflow: hidden; text-overflow: ellipsis; white-space: pre; }
-.screen__sub-rest { flex: none; white-space: pre; }
