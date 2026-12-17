@@ -205,8 +205,8 @@ export const tr = {
     toastAuto: "Oto mod",
     toastSwitched: "Sunucu değiştirildi",
     toastSwitchErr: "Değiştirilemedi: {err}",
-    toastRetested: "Tüm sunucular yeniden ölçüldü",
-    toastTestErr: "Test hatası: {err}",
+    testUnavailable: "Gecikme ölçülemedi. Tekrar deneyin.",
+    testNoReply: "Sunucu yanıt vermedi",
   },
 
   dpi: {

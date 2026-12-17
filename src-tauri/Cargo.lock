@@ -2657,6 +2657,7 @@ dependencies = [
  "time",
  "tokio",
  "tokio-tungstenite",
+ "toml",
  "urlencoding",
  "windows 0.101.0",
  "winreg 0.56.0",

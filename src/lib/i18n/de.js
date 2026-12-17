@@ -205,8 +205,8 @@ export const de = {
     toastAuto: "Auto-Modus",
     toastSwitched: "Server gewechselt",
     toastSwitchErr: "Wechsel fehlgeschlagen: {err}",
-    toastRetested: "Alle Server erneut gemessen",
-    toastTestErr: "Testfehler: {err}",
+    testUnavailable: "Die Latenz konnte nicht gemessen werden. Bitte erneut versuchen.",
+    testNoReply: "Der Server hat nicht geantwortet",
   },
 
   dpi: {

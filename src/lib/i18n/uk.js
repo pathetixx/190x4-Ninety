@@ -213,8 +213,8 @@ export const uk = {
     toastAuto: "Режим Авто",
     toastSwitched: "Сервер перемкнено",
     toastSwitchErr: "Не вдалося перемкнути: {err}",
-    toastRetested: "Усі сервери переміряно",
-    toastTestErr: "Помилка тесту: {err}",
+    testUnavailable: "Не вдалося виміряти затримку. Спробуйте ще раз.",
+    testNoReply: "Сервер не відповів",
   },
 
   dpi: {

@@ -43,6 +43,7 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 tokio = { version = "1", features = ["time", "sync", "rt", "macros", "net", "io-util"] }
 tokio-tungstenite = { version = "0.30", default-features = false, features = ["connect"] }
+toml = "1"
 futures-util = { version = "0.3", default-features = false, features = ["std"] }
 # http2 is MANDATORY: DoH servers (Quad9/Yandex) reject HTTP/1.1 (505/disconnect),
 # without it dns_probe considered a live DoH resolver dead — the watchdog spammed the fallback.

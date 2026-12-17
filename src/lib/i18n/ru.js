@@ -213,8 +213,8 @@ export const ru = {
     toastAuto: "Режим Авто",
     toastSwitched: "Сервер переключён",
     toastSwitchErr: "Не удалось переключить: {err}",
-    toastRetested: "Все серверы перепроверены",
-    toastTestErr: "Ошибка теста: {err}",
+    testUnavailable: "Не удалось измерить задержку. Попробуйте ещё раз.",
+    testNoReply: "Сервер не ответил",
   },
 
   dpi: {

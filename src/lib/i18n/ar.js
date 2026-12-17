@@ -221,8 +221,8 @@ export const ar = {
     toastAuto: "الوضع التلقائي",
     toastSwitched: "تم تبديل الخادم",
     toastSwitchErr: "تعذّر التبديل: {err}",
-    toastRetested: "أُعيد قياس كل الخوادم",
-    toastTestErr: "خطأ في الاختبار: {err}",
+    testUnavailable: "تعذّر قياس زمن الاستجابة. حاول مرة أخرى.",
+    testNoReply: "لم يستجب الخادم",
   },
 
   dpi: {

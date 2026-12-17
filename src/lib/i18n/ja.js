@@ -201,8 +201,8 @@ export const ja = {
     toastAuto: "自動モード",
     toastSwitched: "サーバーを切り替えました",
     toastSwitchErr: "切り替えできませんでした: {err}",
-    toastRetested: "すべてのサーバーを計測し直しました",
-    toastTestErr: "テストエラー: {err}",
+    testUnavailable: "遅延を測定できませんでした。もう一度お試しください。",
+    testNoReply: "サーバーからの応答がありませんでした",
   },
 
   dpi: {
