@@ -6,6 +6,28 @@ Every release, newest first — the same notes the app shows in its update windo
 
 Все релизы, свежие сверху — те же заметки, что приложение показывает в окне обновления.
 
+## v0.24.0 — 2026-12-17
+
+## English
+
+- On the Servers tab, you can now measure latency for one server or all servers before connecting to the VPN.
+- You can select a server based on the results and Ninety will remember it for your next connection.
+- If one server’s configuration prevents a check from starting, Ninety tries to test the other servers separately.
+- “Measure all” now shows how many servers responded and how many couldn’t be tested.
+- Switching profiles, leaving the Servers tab or starting a VPN connection cancels the check.
+- Measuring latency before connecting leaves Windows routes and system proxy settings unchanged.
+- With Strict tunnel on, latency checks before connecting are disabled.
+
+## Русский
+
+- На вкладке «Серверы» теперь можно измерить задержку одного или всех серверов до подключения к VPN.
+- По результатам замера можно выбрать сервер, и Ninety запомнит его для следующего подключения.
+- Если из-за настроек одного сервера замер не запускается, Ninety проверяет остальные серверы отдельно.
+- После нажатия «Измерить все» теперь видно, сколько серверов ответили и сколько не удалось проверить.
+- Если сменить профиль, перейти на другую вкладку или подключиться к VPN, замер отменится.
+- Замеры до подключения не меняют маршруты Windows и настройки системного прокси.
+- В режиме «Строгий туннель» замеры до подключения отключены.
+
 ## v0.23.0 — 2026-12-15
 
 ## English
