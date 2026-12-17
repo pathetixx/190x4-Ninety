@@ -6,6 +6,22 @@ Every release, newest first — the same notes the app shows in its update windo
 
 Все релизы, свежие сверху — те же заметки, что приложение показывает в окне обновления.
 
+## v0.24.1 — 2026-12-17
+
+## English
+
+- On the Servers tab, the server count and test progress stay visible in narrow windows and as you scroll.
+- When testing before a connection, Ninety is less likely to skip working servers if a subscription contains several misconfigured entries.
+- “Measure all” checks unresponsive servers once more in smaller groups and shows the progress of the second pass.
+- Test results before you connect now show separate counts for servers that didn’t respond and servers that couldn’t be tested.
+
+## Русский
+
+- На вкладке «Серверы» количество серверов и ход проверки остаются видны даже в узком окне и при прокрутке списка.
+- При замере до подключения Ninety реже пропускает исправные серверы, если в подписке есть несколько записей с ошибками.
+- По кнопке «Измерить все» Ninety ещё раз проверяет неответившие серверы небольшими группами и показывает ход повторной проверки.
+- В результатах замера до подключения отдельно видно, сколько серверов не ответили и сколько не удалось проверить.
+
 ## v0.24.0 — 2026-12-17
 
 ## English
