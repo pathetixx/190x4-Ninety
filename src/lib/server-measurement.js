@@ -16,15 +16,15 @@ function delayOf(delay) {
 // Match the native limits. Naive and TrustTunnel each need a process per
 // server. Xray shares a single bridge for the entire batch.
 const CONCURRENCY = 24;
+const RETRY_CONCURRENCY = 8;
 const MAX_BRIDGES = 4;
-// Five splits isolate any one bad row in a batch of 24. Limit retries across
-// the whole run in case the same startup failure affects every server.
-const MAX_SPLITS = 8;
-function* idleBatches(nodes) {
+const SINGLE_AFTER_REJECTIONS = 3;
+const MAX_CONSECUTIVE_REJECTIONS = 8;
+function* idleBatches(nodes, limit, bridgeLimit) {
   let batch = [], bridges = 0;
   for (const node of nodes) {
     const bridge = node.proto === "naive" || node.proto === "trusttunnel";
-    if (batch.length === CONCURRENCY || (bridge && bridges === MAX_BRIDGES)) {
+    if (batch.length === limit || (bridge && bridges === bridgeLimit)) {
       yield batch;
       batch = [];
       bridges = 0;
@@ -35,74 +35,115 @@ function* idleBatches(nodes) {
   if (batch.length) yield batch;
 }
 
+// Try both halves before subdividing again. A broken cluster at the start of
+// a subscription must not consume the recovery budget of unrelated batches.
+async function checkIdleBatch(batch, { id, options, timeoutMs, invoke, current }, publish) {
+  const queue = [batch];
+  let rejected = 0;
+  while (queue.length && current()) {
+    if (rejected >= MAX_CONSECUTIVE_REJECTIONS) {
+      publish(queue.flat(), null);
+      return;
+    }
+    let part = queue.shift();
+    // When both halves fail, try one server from each remaining branch.
+    // Otherwise a single bad entry in each quarter can exhaust the guard
+    // without the engine ever seeing a valid configuration on its own.
+    if (rejected >= SINGLE_AFTER_REJECTIONS && part.length > 1) {
+      queue.push(part.slice(0, -1));
+      part = part.slice(-1);
+    }
+    const needs = bridgeNeeds(part);
+    const ports = Object.values(needs).some(Boolean)
+      ? await invoke("plan_bridge_ports", { needs }) : undefined;
+    if (!current()) return;
+    let spec;
+    try { spec = buildIdleProbe(part, options, ports); }
+    catch { /* Local validation costs no engine starts. Split below. */ }
+    if (spec) {
+      let delays;
+      try {
+        delays = await invoke("measure_idle_servers", { id, spec, timeoutMs });
+      } catch (error) {
+        if (error !== "probe_rejected" && error !== "invalid_probe") throw error;
+        rejected++;
+      }
+      if (delays) {
+        rejected = 0;
+        publish(part, delays);
+        continue;
+      }
+    }
+    if (part.length === 1) publish(part, null);
+    else {
+      const mid = Math.floor(part.length / 2);
+      queue.push(part.slice(0, mid), part.slice(mid));
+    }
+  }
+}
+
 // The caller owns cancellation and the destination of results. Nothing here
 // changes the active source, selection or network intent.
-export async function measureServers({
-  nodes, connection, id, timeoutMs, options, invoke, testNode, current, onResults,
-}) {
+export async function measureServers(request) {
+  const { nodes, connection, timeoutMs, testNode, current, onResults, retryUnanswered } = request;
   const mode = measurementMode(connection);
   if (!mode || !current()) return null;
   const unique = [...new Map(nodes.map(node => [node.clashTag, node])).values()];
-  let done = 0, alive = 0, skipped = 0;
-  function publish(batch, delays) {
-    if (!current()) return;
-    const results = batch.map(({ clashTag }) => {
-      const delay = delays === null ? null : delayOf(delays[clashTag]);
-      if (delay === null) skipped++;
-      if (delay) alive++;
-      done++;
-      return { tag: clashTag, delay };
-    });
-    onResults(results, { done, alive, total: unique.length });
-  }
+  const unanswered = [];
+  let alive = 0, skipped = 0;
 
-  if (mode === "idle") {
-    let remainingSplits = MAX_SPLITS;
-    async function isolate(batch) {
+  async function pass(list, limit, retry) {
+    let done = 0;
+    function publish(batch, delays) {
       if (!current()) return;
-      if (batch.length === 1 || remainingSplits === 0) {
-        publish(batch, null);
-        return;
+      const results = [];
+      for (const node of batch) {
+        const tag = node.clashTag;
+        const raw = delays?.[tag];
+        // A failed retry cannot undo the initial, completed attempt.
+        const delay = raw == null && !retry ? null : delayOf(raw);
+        done++;
+        if (!retry && retryUnanswered && delay === 0) {
+          // Keep the row pending. Only the final sample goes into history.
+          unanswered.push(node);
+          continue;
+        }
+        if (delay === null) skipped++;
+        if (delay) alive++;
+        results.push({ tag, delay });
       }
-      remainingSplits--;
-      const mid = Math.floor(batch.length / 2);
-      await check(batch.slice(0, mid));
-      await check(batch.slice(mid));
+      const progress = { done, alive, total: unique.length };
+      if (retry) progress.retryTotal = list.length;
+      onResults(results, progress);
     }
-    async function check(batch) {
-      if (!current()) return;
-      const needs = bridgeNeeds(batch);
-      const ports = Object.values(needs).some(Boolean)
-        ? await invoke("plan_bridge_ports", { needs }) : undefined;
-      if (!current()) return;
-      let spec, delays;
-      try { spec = buildIdleProbe(batch, options, ports); }
-      catch { return isolate(batch); }
-      try { delays = await invoke("measure_idle_servers", { id, spec, timeoutMs }); }
-      catch (error) {
-        if (error === "probe_rejected" || error === "invalid_probe") return isolate(batch);
-        throw error;
+    if (retry) publish([], null);
+    if (mode === "idle") {
+      for (const batch of idleBatches(list, limit, retry ? 2 : MAX_BRIDGES)) {
+        if (!current()) return;
+        await checkIdleBatch(batch, request, publish);
       }
-      publish(batch, delays);
+      return;
     }
-    for (const batch of idleBatches(unique)) {
-      if (!current()) return null;
-      await check(batch);
-    }
-  } else {
     let next = 0;
     async function worker() {
-      while (current() && next < unique.length) {
-        const node = unique[next++];
-        let delay;
+      while (current() && next < list.length) {
+        const node = list[next++];
+        let delay = 0;
         try {
           const result = await testNode(node.clashTag, { timeoutMs, token: connection.session });
           delay = result?.delay;
-        } catch { /* A missing answer is counted separately from a completed probe. */ }
+        } catch (error) {
+          if (error?.code === "STALE_RUNTIME") throw error;
+        }
         publish([node], { [node.clashTag]: delay });
       }
     }
-    await Promise.all(Array.from({ length: Math.min(CONCURRENCY, unique.length) }, worker));
+    await Promise.all(Array.from({ length: Math.min(limit, list.length) }, worker));
   }
-  return current() ? { alive, total: done, skipped } : null;
+
+  await pass(unique, CONCURRENCY, false);
+  if (current() && unanswered.length) {
+    await pass(unanswered, Math.min(RETRY_CONCURRENCY, Math.ceil(unanswered.length / 2)), true);
+  }
+  return current() ? { alive, total: unique.length, skipped } : null;
 }

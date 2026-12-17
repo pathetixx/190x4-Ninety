@@ -38,7 +38,7 @@ let pollTimer = null;
 // determined from pollTimer — we keep a separate flag.
 let viewActive = false;
 let testingAll = false;
-// "Measure all" progress: { done, alive, total }. null — no run in progress.
+// During the second pass, done counts retries and total still covers the full list.
 let sweep = null;
 let lastClashSnapshot = null;
 // Results from a short-lived core can inform sorting and recommendations,
@@ -226,8 +226,8 @@ function saveUi(k, v) {
 // copies per render and seconds of interface freeze.
 let renderSource = null;
 
-function historyOf(_clashData, tag) {
-  return getProbeHistory(renderSource || getActiveSource(), tag);
+function historyOf(_clashData, tag, source = renderSource) {
+  return getProbeHistory(source || getActiveSource(), tag);
 }
 // ── recommendation engine ─────────────────────────────────────
 function rankNodes(nodes, clashData) {
@@ -367,6 +367,7 @@ function sparkHtml(hs) {
 // measurements from past sessions — on a dead subscription the screen reported "88 of 268"
 // and didn't change after "Measure all".
 function coreDelay(clashData, tag) {
+  if (clashData === idleResults && measurement?.pending.has(tag)) return 0;
   const d = lastDelay(clashData?.proxies?.[tag]);
   return d > 0 && d < 65000 ? d : 0;
 }
@@ -378,13 +379,14 @@ function isStaleDelay(clashData, tag) {
   return !coreDelay(clashData, tag) && currentDelay(clashData, tag) > 0;
 }
 
-function currentDelay(clashData, tag) {
+function currentDelay(clashData, tag, source = renderSource) {
+  if (clashData?.proxies?.[tag]?.skipped) return 0;
   const live = lastDelay(clashData?.proxies?.[tag]);
   if (live > 0 && live < 65000) return live;
   // We take the last RECORDED point, including a zero one: falling back to the last
   // successful measurement left a dead server with an old green number, counted
   // it as responding and let it into the sorting of live ones.
-  const own = historyOf(clashData, tag);
+  const own = historyOf(clashData, tag, source);
   const lastOwn = own.length ? own[own.length - 1] : 0;
   return lastOwn > 0 && lastOwn < 65000 ? lastOwn : 0;
 }
@@ -397,6 +399,24 @@ function pingHtml(delay, grade, stale = false) {
   return `<div class="n-ping" data-grade="dead">—</div>`;
 }
 
+function rowPingHtml(data, tag, pending) {
+  if (pending) return `<span class="n-dash">···</span>`;
+  const entry = data?.proxies?.[tag];
+  if (entry?.skipped || (entry?.history?.length && !coreDelay(data, tag))) {
+    const label = escapeAttr(entry.skipped ? t("proxies.groupSkipped") : t("proxies.testNoReply"));
+    return `<span class="n-ping" data-grade="dead" ${entry.skipped ? "data-skipped" : "data-no-reply"}
+      role="img" title="${label}" aria-label="${label}">${entry.skipped ? "!" : "—"}</span>`;
+  }
+  const delay = currentDelay(data, tag);
+  return pingHtml(delay, gradeDelay(delay), isStaleDelay(data, tag));
+}
+
+function rowFingerprint(data, tag) {
+  const entry = data?.proxies?.[tag];
+  return [currentDelay(data, tag), historyOf(data, tag).length, measurement?.pending.has(tag),
+    isStaleDelay(data, tag), entry?.skipped, !!entry?.history?.length].join("|");
+}
+
 function starHtml(tag, on) {
   return `<button class="n-star" type="button" data-fav="${escapeAttr(tag)}" aria-pressed="${on}"
     aria-label="${escapeAttr(on ? t("proxies.favOff") : t("proxies.favOn"))}"
@@ -406,7 +426,6 @@ function starHtml(tag, on) {
 // ── table row ──────────────────────────────────────────
 function nodeRowHtml(n, ctx) {
   const hs = historyOf(ctx.clashData, n.clashTag);
-  const delay = currentDelay(ctx.clashData, n.clashTag);
   const iso = isoOf(n.name);
   const cleanName = cleanNameOf(n.name) || n.host;
   const fallback = iso ? iso.toUpperCase() : (cleanName.slice(0, 2).toUpperCase() || "?");
@@ -424,7 +443,7 @@ function nodeRowHtml(n, ctx) {
       <span class="nt-row__host">${highlight(n.host)}</span>
       <span class="nt-row__tr">${highlight(transportLabel(n))}</span>
       ${pending ? `<span class="n-wait"></span>` : sparkHtml(hs)}
-      ${pending ? `<span class="n-dash">···</span>` : pingHtml(delay, gradeDelay(delay), isStaleDelay(ctx.clashData, n.clashTag))}
+      ${rowPingHtml(ctx.clashData, n.clashTag, pending)}
       ${starHtml(n.clashTag, ctx.favs.has(n.clashTag))}
       <button class="n-icon" type="button" data-node-menu="${escapeAttr(n.clashTag)}"
         aria-haspopup="menu" aria-label="${escapeAttr(t("proxies.rowActions"))}">${ICON_DOTS}</button>
@@ -451,6 +470,26 @@ function metaLineHtml(pin, alive) {
   const tail = at < 0 ? line : line.slice(at + SLOT_PIN.length);
   return `<span class="screen__sub-pin">${escapeHtml(head + pin)}</span>`
     + `<span class="screen__sub-rest">${escapeHtml(tail).replace(SLOT_ALIVE, escapeHtml(alive))}</span>`;
+}
+
+function progressText() {
+  if (!sweep.retryTotal) return t("proxies.metaTesting", sweep);
+  return `${t("proxies.metaRetrying", sweep)} · ${tn("proxies.metaAlive", sweep.alive, sweep)}`;
+}
+
+function idleSummary(nodes, data, alive) {
+  const status = t("proxies.metaIdle", { srv: tn("prof.srvN", nodes.length) });
+  let unanswered = 0, skipped = 0;
+  for (const { clashTag } of nodes) {
+    const entry = data.proxies[clashTag];
+    if (entry?.skipped) skipped++;
+    else if (entry && !coreDelay(data, clashTag)) unanswered++;
+  }
+  if (!alive && !unanswered && !skipped) return status;
+  const parts = [tn("proxies.metaAlive", alive, { total: nodes.length })];
+  if (unanswered) parts.push(t("proxies.metaNoReply", { count: unanswered }));
+  if (skipped) parts.push(t("proxies.metaSkipped", { count: skipped }));
+  return parts.join(" · ");
 }
 
 function countryOf(n) {
@@ -507,8 +546,10 @@ function recHtml(nodes, ctx) {
 
   // No measurements yet: "Auto" stays, and instead of the list there's an explanation and an action.
   if (!ranked.length) {
-    const checked = ctx.idle && Object.keys(ctx.clashData.proxies).length;
-    const title = checked ? tn("proxies.metaAlive", 0, { total: checked }) : t("proxies.firstIdle");
+    const attempted = ctx.idle ? Object.values(ctx.clashData.proxies) : [];
+    const checked = attempted.filter(entry => !entry.skipped).length;
+    const title = checked ? tn("proxies.metaAlive", 0, { total: checked })
+      : attempted.length ? t("proxies.groupSkipped") : t("proxies.firstIdle");
     box.innerHTML = head("") + `
       <div class="n-plate rec__body" id="rec-body"${recOpen ? "" : " hidden"}>
         ${autoRow}
@@ -516,7 +557,7 @@ function recHtml(nodes, ctx) {
           <span class="n-empty__i">${ctx.testing ? ICON_GAUGE : ICON_PULSE}</span>
           <div class="first__t">
             <div class="n-primary">${ctx.testing ? t("proxies.firstMeasuring") : title}</div>
-            <div class="n-meta">${ctx.testing ? t("proxies.firstWait") : checked ? "" : t("proxies.firstHint")}</div>
+            <div class="n-meta">${ctx.testing ? t("proxies.firstWait") : attempted.length ? "" : t("proxies.firstHint")}</div>
           </div>
           ${ctx.testing ? "" : `<button class="btn btn--sm btn--primary" type="button" data-act="test">${ICON_REFRESH}<span>${t("proxies.testNow")}</span></button>`}
         </div>
@@ -592,8 +633,9 @@ function groupRest(rest, { cmpNode, cmp, val, clashData }) {
   const order = Object.keys(byC).sort((a, b) => cmp(gkey(a), gkey(b)));
   const noteOf = (c) => {
     const list = byC[c];
-    const mins = list.map(x => val.ping(x)).filter(x => x < 1e9);
-    const never = list.every(x => !historyOf(clashData, x.clashTag).length);
+    const mins = list.map(x => coreDelay(clashData, x.clashTag)).filter(Boolean);
+    if (list.every(x => clashData?.proxies?.[x.clashTag]?.skipped)) return t("proxies.groupSkipped");
+    const never = list.every(x => !clashData?.proxies?.[x.clashTag]?.history?.length);
     return mins.length ? t("proxies.groupFrom", { ms: Math.min(...mins) })
       : never ? t("proxies.groupNever") : t("proxies.groupDead");
   };
@@ -661,24 +703,17 @@ function restoreRowFocus(grid, tag) {
 function patchDelayCells(grid, pool, ctx) {
   for (const node of pool) {
     const tag = node.clashTag;
-    const hs = historyOf(ctx.clashData, tag);
-    const delay = currentDelay(ctx.clashData, tag);
-    const stale = isStaleDelay(ctx.clashData, tag);
-    const pending = measurement?.pending.has(tag) ?? false;
-    const key = `${delay}|${hs.length}|${pending ? 1 : 0}|${stale ? 1 : 0}`;
+    const key = rowFingerprint(ctx.clashData, tag);
     if (rowState.get(tag) === key) continue;
     const row = grid.querySelector(`.nt-row[data-tag="${CSS.escape(tag)}"]`);
     if (!row) continue;
+    const pending = measurement?.pending.has(tag) ?? false;
     rowState.set(tag, key);
     row.dataset.pending = String(pending);
     const spark = row.querySelector(".n-spark, .n-spark-none, .n-wait");
-    if (spark) spark.outerHTML = pending ? `<span class="n-wait"></span>` : sparkHtml(hs);
+    if (spark) spark.outerHTML = pending ? `<span class="n-wait"></span>` : sparkHtml(historyOf(ctx.clashData, tag));
     const ping = row.querySelector(".n-ping, .n-dash");
-    if (ping) {
-      ping.outerHTML = pending
-        ? `<span class="n-dash">···</span>`
-        : pingHtml(delay, gradeDelay(delay), stale);
-    }
+    if (ping) ping.outerHTML = rowPingHtml(ctx.clashData, tag, pending);
   }
 }
 
@@ -745,7 +780,7 @@ function renderTable(nodes, selectorTag, effectiveTag, clashData, { strict = fal
   for (const n of pool) sigParts.push(n.clashTag);
   const signature = sigParts.join(SEP);
 
-  const dataParts = [sweep ? `${sweep.done}/${sweep.total}` : ""];
+  const dataParts = [sweep ? `${sweep.done}/${sweep.total}/${sweep.alive}/${sweep.retryTotal || 0}` : ""];
   for (const n of pool) {
     dataParts.push(`${lastDelay(clashData?.proxies?.[n.clashTag])}|${historyOf(clashData, n.clashTag).length}`);
   }
@@ -761,26 +796,25 @@ function renderTable(nodes, selectorTag, effectiveTag, clashData, { strict = fal
   const alive = nodes.filter(n => coreDelay(clashData, n.clashTag) > 0).length;
 
   if (metaEl) {
-    if (terms.length) {
+    if (sweep) {
+      metaEl.textContent = progressText();
+    } else if (terms.length) {
       metaEl.textContent = tn("proxies.metaFound", pool.length, { total: nodes.length });
+      if (idle && Object.keys(clashData.proxies).length) {
+        metaEl.textContent += ` · ${idleSummary(nodes, clashData, alive)}`;
+      } else if (!idle && clashData) {
+        metaEl.textContent += ` · ${tn("proxies.metaAlive", alive, { total: nodes.length })}`;
+      }
     } else if (strict) {
       metaEl.textContent = t("proxies.meta", { srv: tn("prof.srvN", nodes.length), alive: "—", mode: t("proxies.strictPinned") });
     } else if (idle) {
-      const status = t("proxies.metaIdle", { srv: tn("prof.srvN", nodes.length) });
-      const count = sweep ? t("proxies.metaTesting", sweep)
-        : tn("proxies.metaAlive", alive, { total: nodes.length });
-      metaEl.textContent = sweep || Object.keys(clashData.proxies).length ? `${status} · ${count}` : status;
+      metaEl.textContent = idleSummary(nodes, clashData, alive);
     } else {
       const liveNode = nodes.find(n => n.clashTag === liveTag);
       const pin = selectorTag === "auto"
         ? (liveNode ? t("proxies.pinAuto", { name: fullName(liveNode) }) : t("proxies.auto"))
         : t("proxies.pinNode", { name: selectorTag ? fullName(nodes.find(n => n.clashTag === selectorTag)) || "—" : "—" });
-      // During a run we show progress, not the total: otherwise the counter crawls
-      // up from zero and looks like "the subscription died".
-      const tail = sweep
-        ? t("proxies.metaTesting", sweep)
-        : tn("proxies.metaAlive", alive, { total: nodes.length });
-      metaEl.innerHTML = metaLineHtml(pin, tail);
+      metaEl.innerHTML = metaLineHtml(pin, tn("proxies.metaAlive", alive, { total: nodes.length }));
     }
   }
 
@@ -905,10 +939,7 @@ function renderTable(nodes, selectorTag, effectiveTag, clashData, { strict = fal
   attachFlagFallbacks(grid);
   // Fingerprints of what's drawn — so that the next patch touches only what changed.
   for (const node of pool) {
-    const hs = historyOf(clashData, node.clashTag);
-    const pending = measurement?.pending.has(node.clashTag) ?? false;
-    rowState.set(node.clashTag, `${currentDelay(clashData, node.clashTag)}|${hs.length}`
-      + `|${pending ? 1 : 0}|${isStaleDelay(clashData, node.clashTag) ? 1 : 0}`);
+    rowState.set(node.clashTag, rowFingerprint(clashData, node.clashTag));
   }
   if (focusedTag) {
     const sel = `[data-tag="${CSS.escape(focusedTag)}"]`;
@@ -936,7 +967,7 @@ function renderApplying(nodes) {
   invalidateRender();
   render(nodes, null, null, null);
   const metaEl = $("proxies-meta");
-  if (metaEl) {
+  if (metaEl && !sweep) {
     metaEl.textContent = t("proxies.metaIdle", { srv: tn("prof.srvN", nodes.length) });
   }
 }
@@ -1415,8 +1446,10 @@ async function runMeasurement(tag, onToast) {
   const source = getActiveSource();
   const nodes = nodesFromSource();
   const data = mode === "idle" ? idleResults : lastClashSnapshot;
+  // Use one source snapshot for the whole sort. Reloading a large subscription
+  // in every comparison can stall the view before the first probe even starts.
   const selected = nodes.filter(node => !tag || node.clashTag === tag)
-    .sort((a, b) => (currentDelay(data, a.clashTag) || 1e9) - (currentDelay(data, b.clashTag) || 1e9));
+    .sort((a, b) => (currentDelay(data, a.clashTag, source) || 1e9) - (currentDelay(data, b.clashTag, source) || 1e9));
   if (!selected.length) return;
   const run = { id: uid(), mode, pending: new Set(selected.map(n => n.clashTag)) };
   const current = () => {
@@ -1452,7 +1485,7 @@ async function runMeasurement(tag, onToast) {
     }
     let last = 0;
     const summary = await measureServers({
-      nodes: selected, connection, id: run.id, timeoutMs: tag ? 5000 : 4000,
+      nodes: selected, connection, id: run.id, timeoutMs: tag ? 5000 : 4000, retryUnanswered: !tag,
       options: mode === "idle" ? loadOptions() : null, invoke, testNode, current,
       onResults(results, progress) {
         for (const result of results) run.pending.delete(result.tag);
@@ -1461,14 +1494,19 @@ async function runMeasurement(tag, onToast) {
           for (const { tag: key, delay } of results) {
             // A rejected config was never measured. Keep its previous point
             // archived rather than adding a timeout to the server's history.
-            if (delay === null) delete idleResults.proxies[key];
+            if (delay === null) idleResults.proxies[key] = { skipped: true };
             else idleResults.proxies[key] = { history: [{ time: run.id, delay }] };
           }
           recordProbes(source, idleResults, results.map(r => r.tag));
           renderApplying(nodes);
-        } else if (progress.done < progress.total && Date.now() - last > 1000) {
-          last = Date.now();
-          void refresh();
+        } else if (!tag) {
+          // Live snapshots are throttled, the counter can advance independently.
+          const meta = $("proxies-meta");
+          if (meta) meta.textContent = progressText();
+          if (progress.done < (progress.retryTotal || progress.total) && Date.now() - last > 1000) {
+            last = Date.now();
+            void refresh();
+          }
         }
       },
     });
