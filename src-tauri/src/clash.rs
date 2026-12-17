@@ -13,12 +13,14 @@ const MAX_CLASH_RESPONSE_BYTES: usize = 4 * 1024 * 1024;
 // (switch node, read config, statistics). 127.0.0.1 + the secret close this off.
 pub fn clash_secret() -> &'static str {
     static SECRET: OnceLock<String> = OnceLock::new();
-    SECRET.get_or_init(|| {
-        use rand_core::RngCore;
-        let mut b = [0u8; 16];
-        rand_core::OsRng.fill_bytes(&mut b);
-        b.iter().map(|x| format!("{x:02x}")).collect()
-    })
+    SECRET.get_or_init(new_control_secret)
+}
+
+pub(crate) fn new_control_secret() -> String {
+    use rand_core::RngCore;
+    let mut b = [0u8; 16];
+    rand_core::OsRng.fill_bytes(&mut b);
+    b.iter().map(|x| format!("{x:02x}")).collect()
 }
 
 // ── Public IP info (through the proxy, if active) ────────────
@@ -175,6 +177,7 @@ fn client() -> Result<reqwest::Client, String> {
         return Ok(c.clone());
     }
     let c = crate::util::direct_client_builder()
+        .redirect(reqwest::redirect::Policy::none())
         .timeout(std::time::Duration::from_secs(10))
         .build()
         .map_err(|e| format!("client: {e}"))?;
@@ -428,16 +431,27 @@ pub async fn clash_test_node(
     let c = client()?;
     let test_url = url.unwrap_or_else(|| "https://www.gstatic.com/generate_204".to_string());
     let t = timeout_ms.unwrap_or(5000);
+    request_node_delay(&c, port, &name, &test_url, t, clash_secret()).await
+}
+
+pub(crate) async fn request_node_delay(
+    c: &reqwest::Client,
+    port: u16,
+    name: &str,
+    test_url: &str,
+    t: u32,
+    secret: &str,
+) -> Result<Value, String> {
     let path = format!(
         "{}/proxies/{}/delay?url={}&timeout={}",
         base(port),
-        urlencoding::encode(&name),
-        urlencoding::encode(&test_url),
+        urlencoding::encode(name),
+        urlencoding::encode(test_url),
         t
     );
     let r = c
         .get(path)
-        .bearer_auth(clash_secret())
+        .bearer_auth(secret)
         .timeout(delay_request_timeout(t))
         .send()
         .await

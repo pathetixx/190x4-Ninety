@@ -1479,6 +1479,8 @@ pub fn run() {
             runtime_ops::complete_frontend_runtime_operation,
             runtime_ops::cancel_frontend_runtime_operation,
             vpn::plan_bridge_ports,
+            vpn::idle_probe::measure_idle_servers,
+            vpn::idle_probe::cancel_idle_measurement,
             vpn::singbox_running,
             vpn::runtime_snapshot,
             vpn::verify_runtime_endpoint,

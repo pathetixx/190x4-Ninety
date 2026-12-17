@@ -201,8 +201,9 @@ export const zh = {
     toastAuto: "自动模式",
     toastSwitched: "已切换服务器",
     toastSwitchErr: "切换失败：{err}",
-    toastRetested: "已重新测量所有服务器",
-    toastTestErr: "测试出错：{err}",
+    testUnavailable: "无法测量延迟，请重试。",
+    testNoReply: "服务器未响应",
+    testIncomplete: "共 {total} 台服务器，{alive} 台已响应，{skipped} 台无法测试。",
   },
 
   dpi: {

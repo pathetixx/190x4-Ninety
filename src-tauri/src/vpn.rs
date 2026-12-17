@@ -14,6 +14,8 @@ use tauri::{AppHandle, Emitter, Manager, State};
 use tauri_plugin_shell::process::{CommandChild, CommandEvent};
 use tauri_plugin_shell::ShellExt;
 
+pub(crate) mod idle_probe;
+
 #[cfg(not(target_os = "windows"))]
 use crate::proxy_stub as proxy;
 #[cfg(target_os = "windows")]
@@ -460,6 +462,7 @@ pub struct SingboxState {
     process_exit_notify: Arc<Notify>,
     expected_exit_generation: Arc<AtomicU64>,
     pub(crate) dataplane_probe: Arc<DataplaneProbeCoordinator>,
+    idle_probe: idle_probe::ProbeLane,
 }
 
 /// Runtime generation counter for background tasks. A task bound to
@@ -587,6 +590,7 @@ impl Default for SingboxState {
             process_exit_notify: Arc::new(Notify::new()),
             expected_exit_generation: Arc::new(AtomicU64::new(0)),
             dataplane_probe: Arc::new(DataplaneProbeCoordinator::default()),
+            idle_probe: idle_probe::ProbeLane::default(),
         }
     }
 }
@@ -2515,6 +2519,9 @@ async fn start_singbox_inner(
         (start_epoch, process_generation)
     };
     let _starting = StartingGuard(&state.starting);
+    // The start sentinel excludes new probes while the previous batch releases its bridges.
+    state.idle_probe.drain().await;
+    ensure_start_current(state, start_epoch).await?;
     // Harden the config (clash API secret + loopback) before writing/sending.
     let cache_path = singbox_cache_path(&app)?;
     let config_json = harden_config(&raw_config_json, Some(&cache_path));
@@ -3148,6 +3155,7 @@ async fn stop_singbox_inner(app: &AppHandle, state: &SingboxState) -> Result<Sto
         state.start_epoch.fetch_add(1, Ordering::SeqCst);
     }
     let _stopping = StoppingGuard(&state.stopping);
+    state.idle_probe.drain().await;
     forget_system_proxy_endpoint(state);
     state.expected_exit_generation.store(
         state.process_generation.load(Ordering::SeqCst),
@@ -3873,6 +3881,7 @@ pub fn recover_stale_system_proxy() -> Result<(), String> {
 }
 
 pub fn force_cleanup(app: &AppHandle, state: &SingboxState) {
+    state.idle_probe.cancel(None);
     state.expected_exit_generation.store(
         state.process_generation.load(Ordering::SeqCst),
         Ordering::SeqCst,

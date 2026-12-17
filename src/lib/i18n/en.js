@@ -205,8 +205,9 @@ export const en = {
     toastAuto: "Auto mode",
     toastSwitched: "Server switched",
     toastSwitchErr: "Couldn't switch: {err}",
-    toastRetested: "All servers re-measured",
-    toastTestErr: "Test error: {err}",
+    testUnavailable: "Couldn't measure latency. Please try again.",
+    testNoReply: "The server didn't respond",
+    testIncomplete: "{alive} of {total} responded. Couldn't test {skipped}.",
   },
 
   dpi: {

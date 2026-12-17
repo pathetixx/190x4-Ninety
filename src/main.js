@@ -49,7 +49,7 @@ import { mountAddModal, openAddModal } from "/lib/add-modal.js";
 import { openEditSubscription, openEditProfile } from "/lib/edit-modal.js";
 import { handleHwidSignal } from "/lib/hwid-prompt.js";
 import { copySubscriptionUrl, copyWireguardConf, copyOpenvpnConf, exportSingboxJson, openQRModal } from "/lib/share.js";
-import { mountProxiesView, nodesFromSource, onProxiesViewEnter, onProxiesViewLeave, rerenderProxiesView, resetProxiesViewForSourceChange, snapshotMatchesSource } from "/lib/proxies-view.js";
+import { cancelServerMeasurement, mountProxiesView, nodesFromSource, onProxiesViewEnter, onProxiesViewLeave, rerenderProxiesView, resetProxiesViewForSourceChange, snapshotMatchesSource } from "/lib/proxies-view.js";
 import {
   applyActiveSourceTransaction,
   createSourceSwitchController,
@@ -775,6 +775,9 @@ subCardEl?.addEventListener("keydown", (e) => {
 // saves the new pin and rebuilds the connection instead of a Clash hot switch.
 mountProxiesView({
   onToast: toast,
+  getConnection: subscriptionConnection,
+  invoke,
+  onIdleNodeSelected: updateHomeReady,
   isStrictPrivacy: strictPrivacyRequested,
   onStrictNodeSelected: (_tag, _node) => {
     if (state === "connected" || state === "connecting") {
@@ -845,6 +848,7 @@ if (settingsRoot) {
     onChange: async (path, value) => {
       backupSoon(); // settings changed — update the state backup snapshot
       if (path === "privacy.strictTunnel") {
+        resetProxiesViewForSourceChange();
         const toggleEpoch = ++strictTunnelToggleEpoch;
         const stillCurrent = () => toggleEpoch === strictTunnelToggleEpoch
           && !!loadOptions().privacy?.strictTunnel === !!value;
@@ -1122,6 +1126,7 @@ function restoreFailClosedLatch(snapshot, opts = loadOptions()) {
 }
 
 function beginNetworkIntent(desired) {
+  cancelServerMeasurement();
   networkIntentEpoch = networkIntent.begin(desired);
   // A newer intent invalidates any disconnecting waiter owned by the previous
   // request.  The current request, if still relevant, will register its own
@@ -3177,7 +3182,9 @@ function rememberVpnLastState(value) {
 }
 
 function setState(next, opts = {}) {
+  const changed = state !== next;
   state = next;
+  if (changed) resetProxiesViewForSourceChange();
   applySidebarState(next);
   applyHeroState(next);
   applyHomeBottom(next);
@@ -4641,6 +4648,7 @@ async function showUpdateModal(update, opts = {}) {
       onVersionChanged: (version) => { activeUpdateVersion = version; },
       onInstalling: (v) => {
         updateInstalling = v;
+        if (v) cancelServerMeasurement();
         syncTrayMenu();
       },
       onBeforeInstall: backupForUpdate,

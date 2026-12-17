@@ -1724,50 +1724,8 @@ function xrayDialedHosts(node) {
   return hosts.map(host => String(host || "")).filter(Boolean);
 }
 
-// ── main builder ────────────────────────────────────────
-// Supports both calls:
-//   buildConfig({ profile, mode, options }) — a single vless (legacy)
-//   buildConfig({ source, mode, options })  — { kind, profile|nodes }
-// If nodes.length >= 2 → builds a urltest group: an "auto" outbound with
-// child vless outbounds; route.final → auto.
-//
-// warpInfo: an optional WarpInfo object from the warp_status command.
-//   If options.warp.enabled === true and warpInfo is passed with valid keys,
-//   a WireGuard endpoint is added and route.final switches to "warp".
-//
-// runtimePolicy: the pure runtime policy from strict-privacy-policy.js. The strict
-// policy always switches the builder to TUN, applies a safe copy of options and
-// for a multi-node subscription requires one specific selectedNodeTag.
-export function buildConfig({
-  profile,
-  source,
-  mode,
-  options,
-  runtimePolicy,
-  warpInfo,
-  xray = false,
-  bridgePorts,
-  systemIpv6,
-}) {
-  const runtime = resolveRuntimePrivacyPolicy({
-    mode,
-    options: options || DEFAULT_OPTIONS,
-    runtimePolicy,
-  });
-  const opts = runtime.options || DEFAULT_OPTIONS;
-  const effectiveMode = runtime.mode;
-  const src = source ?? (profile ? { kind: "single", profile } : null);
-
-  const warpEndpoint = buildWarpEndpoint(opts.warp, warpInfo);
-  // A WARP peer by domain: with dns-remote (detour through WARP) it would be resolved through
-  // WARP itself. Like the server addresses, it gets direct dns-direct.
-  if (warpEndpoint && opts.route?.resolveDestination
-      && (warpEndpoint.peers || []).some((peer) => peer?.address && !isIpLiteral(peer.address))) {
-    warpEndpoint.domain_resolver = "dns-direct";
-  }
-  const warpOnly = !src && !!warpEndpoint && opts.warp?.mode === "direct";
-  if (!src && !warpOnly) throw new Error(t("sb.err.buildNoSource"));
-
+// The same transport and bridge settings serve both connected and pre-connect measurements.
+function buildNodeTransports(nodes, opts, { tagFor, pinServerResolver, xray, bridgePorts, testUrl }) {
   // Loopback bridge port bases: the plan from plan_bridge_ports (free ranges)
   // or static defaults (config export, tests — bind isn't needed there).
   const basePorts = {
@@ -1775,61 +1733,6 @@ export function buildConfig({
     naive: bridgePorts?.naive || NAIVE_BRIDGE_BASE_PORT,
     trusttunnel: bridgePorts?.trusttunnel || TT_BRIDGE_BASE_PORT,
   };
-
-  // Connection test URL/interval from settings (keys connectionTestUrl/intervalSec,
-  // Previously buildConfig read nonexistent url/interval and
-  // the user's config was ignored.
-  const testUrl = opts.urlTest?.connectionTestUrl || "https://www.gstatic.com/generate_204";
-  const intervalSec = Number(opts.urlTest?.intervalSec) > 0 ? Number(opts.urlTest.intervalSec) : 600;
-  const testInterval = `${intervalSec}s`;
-
-  let nodes = warpOnly ? [] : (src.kind === "sub" ? src.nodes : [src.profile]);
-  if (!warpOnly && !nodes?.length) throw new Error(t("sb.err.buildNoNodes"));
-  // The core initializes the config as a whole: one node with parameters it doesn't
-  // accept brings down the whole start. We clean the subscription and work on the remaining ones,
-  // a single profile has nothing to clean — we return a clear error instead of a core FATAL.
-  if (!warpOnly && src.kind === "sub") {
-    nodes = withoutPlaceholders(usableNodes(nodes).filter(node => !isNodeQuarantined(node)));
-    if (!nodes.length) throw new Error(t("sb.err.buildAllNodesInvalid"));
-  } else if (!warpOnly && nodeConfigIssue(nodes[0])) {
-    throw new Error(t("sb.err.nodeInvalid", { name: nodes[0]?.name || nodes[0]?.host || "" }));
-  }
-  let pinnedNodeTag = null;
-  if (runtime.strictPrivacy && nodes.length) {
-    const selected = selectStrictPrivacyNode(nodes, runtime.selectedNodeTag);
-    nodes = [selected.value];
-    pinnedNodeTag = selected.tag;
-  }
-
-  const protectedOutbound = warpEndpoint ? "warp" : "proxy";
-  const useUrltest = nodes.length >= 2;
-
-  // A "through a specific server" rule (action:"node") stores a reference to the node, not
-  // a ready tag: on a single-node subscription the tag is different altogether ("proxy", there's no
-  // group), and the quarantine and usableNodes may have dropped the node from this build. We build the map
-  // from the nodes that actually made it into the config, and search first by
-  // the hash tag, then by name. Not found — resolveRuleTarget returns null, and
-  // the rule goes to protectedOutbound instead of referencing a nonexistent tag.
-  const outboundByNodeTag = new Map();
-  const outboundByNodeName = new Map();
-  nodes.forEach((node, i) => {
-    const actual = useUrltest ? nodeTag(i, node) : "proxy";
-    outboundByNodeTag.set(nodeTag(i, node), actual);
-    const name = String(node?.name || "").trim();
-    if (name && !outboundByNodeName.has(name)) outboundByNodeName.set(name, actual);
-  });
-  const resolveRuleTarget = (rule) => {
-    // WARP as a target exists only when the endpoint is built: otherwise there's no "warp" tag
-    // in the config at all.
-    if (rule?.action === "warp") return warpEndpoint ? "warp" : null;
-    if (rule?.action !== "node") return null;
-    const tag = String(rule?.target?.tag || "").trim();
-    if (tag && outboundByNodeTag.has(tag)) return outboundByNodeTag.get(tag);
-    const name = String(rule?.target?.name || "").trim();
-    return (name && outboundByNodeName.get(name)) || null;
-  };
-
-  const route = buildRoute(opts, effectiveMode, protectedOutbound, runtime.strictPrivacy, resolveRuleTarget);
   // WireGuard and OpenVPN are built into endpoints, the rest into outbounds. The array
   // is shared and matches nodes by index: tags, groups and the "object → node" map
   // must see the same order, otherwise diagnostics would start naming
@@ -1841,9 +1744,8 @@ export function buildConfig({
   // would be resolved through the server itself, and not a single domain node would come up.
   // So the server address gets direct dns-direct (in strict mode this is IP-hosted DoH without
   // a detour); DNS for user destinations still goes through dns-remote.
-  const pinServerResolver = runtime.strictPrivacy || !!opts.route?.resolveDestination;
   const vlessOutbounds = nodes.map((n, i) => {
-    const tag = useUrltest ? nodeTag(i, n) : "proxy";
+    const tag = tagFor(n, i);
     if (profileProto(n) === "wireguard") {
       const endpoint = buildWireguardEndpoint(n, tag, pinServerResolver);
       nodeEndpoints.add(endpoint);
@@ -1931,6 +1833,133 @@ export function buildConfig({
       tag: vlessOutbounds[i].tag,
       type: "socks", server: "127.0.0.1", server_port: port, version: "5",
     };
+  });
+  return { vlessOutbounds, nodeEndpoints, xrayConfig, sidecars };
+}
+
+// Only the explicitly requested servers are constructed. A single row from a
+// subscription keeps its original tag. The native side owns the control plane.
+export function buildIdleProbe(nodes, opts, bridgePorts) {
+  if (!nodes.length || opts.privacy?.strictTunnel || nodes.some(n => nodeConfigIssue(n))) {
+    throw new Error("Cannot prepare latency check");
+  }
+  const url = opts.urlTest?.connectionTestUrl || "https://www.gstatic.com/generate_204";
+  const { vlessOutbounds, nodeEndpoints, xrayConfig, sidecars } = buildNodeTransports(nodes, opts, {
+    tagFor: node => node.clashTag, pinServerResolver: true, xray: true, bridgePorts, testUrl: url,
+  });
+  return {
+    url,
+    resolver: parseDnsAddress(opts.dns.directAddress),
+    strategy: IPV6_STRATEGY_MAP[opts.route.ipv6Mode] || "prefer_ipv4",
+    outbounds: vlessOutbounds.filter(node => !nodeEndpoints.has(node)),
+    endpoints: [...nodeEndpoints],
+    xray: xrayConfig,
+    sidecars,
+  };
+}
+
+// ── main builder ────────────────────────────────────────
+// Supports both calls:
+//   buildConfig({ profile, mode, options }) — a single vless (legacy)
+//   buildConfig({ source, mode, options })  — { kind, profile|nodes }
+// If nodes.length >= 2 → builds a urltest group: an "auto" outbound with
+// child vless outbounds; route.final → auto.
+//
+// warpInfo: an optional WarpInfo object from the warp_status command.
+//   If options.warp.enabled === true and warpInfo is passed with valid keys,
+//   a WireGuard endpoint is added and route.final switches to "warp".
+//
+// runtimePolicy: the pure runtime policy from strict-privacy-policy.js. The strict
+// policy always switches the builder to TUN, applies a safe copy of options and
+// for a multi-node subscription requires one specific selectedNodeTag.
+export function buildConfig({
+  profile,
+  source,
+  mode,
+  options,
+  runtimePolicy,
+  warpInfo,
+  xray = false,
+  bridgePorts,
+  systemIpv6,
+}) {
+  const runtime = resolveRuntimePrivacyPolicy({
+    mode,
+    options: options || DEFAULT_OPTIONS,
+    runtimePolicy,
+  });
+  const opts = runtime.options || DEFAULT_OPTIONS;
+  const effectiveMode = runtime.mode;
+  const src = source ?? (profile ? { kind: "single", profile } : null);
+
+  const warpEndpoint = buildWarpEndpoint(opts.warp, warpInfo);
+  // A WARP peer by domain: with dns-remote (detour through WARP) it would be resolved through
+  // WARP itself. Like the server addresses, it gets direct dns-direct.
+  if (warpEndpoint && opts.route?.resolveDestination
+      && (warpEndpoint.peers || []).some((peer) => peer?.address && !isIpLiteral(peer.address))) {
+    warpEndpoint.domain_resolver = "dns-direct";
+  }
+  const warpOnly = !src && !!warpEndpoint && opts.warp?.mode === "direct";
+  if (!src && !warpOnly) throw new Error(t("sb.err.buildNoSource"));
+
+  // Connection test URL/interval from settings (keys connectionTestUrl/intervalSec,
+  // Previously buildConfig read nonexistent url/interval and
+  // the user's config was ignored.
+  const testUrl = opts.urlTest?.connectionTestUrl || "https://www.gstatic.com/generate_204";
+  const intervalSec = Number(opts.urlTest?.intervalSec) > 0 ? Number(opts.urlTest.intervalSec) : 600;
+  const testInterval = `${intervalSec}s`;
+
+  let nodes = warpOnly ? [] : (src.kind === "sub" ? src.nodes : [src.profile]);
+  if (!warpOnly && !nodes?.length) throw new Error(t("sb.err.buildNoNodes"));
+  // The core initializes the config as a whole: one node with parameters it doesn't
+  // accept brings down the whole start. We clean the subscription and work on the remaining ones,
+  // a single profile has nothing to clean — we return a clear error instead of a core FATAL.
+  if (!warpOnly && src.kind === "sub") {
+    nodes = withoutPlaceholders(usableNodes(nodes).filter(node => !isNodeQuarantined(node)));
+    if (!nodes.length) throw new Error(t("sb.err.buildAllNodesInvalid"));
+  } else if (!warpOnly && nodeConfigIssue(nodes[0])) {
+    throw new Error(t("sb.err.nodeInvalid", { name: nodes[0]?.name || nodes[0]?.host || "" }));
+  }
+  let pinnedNodeTag = null;
+  if (runtime.strictPrivacy && nodes.length) {
+    const selected = selectStrictPrivacyNode(nodes, runtime.selectedNodeTag);
+    nodes = [selected.value];
+    pinnedNodeTag = selected.tag;
+  }
+
+  const protectedOutbound = warpEndpoint ? "warp" : "proxy";
+  const useUrltest = nodes.length >= 2;
+
+  // A "through a specific server" rule (action:"node") stores a reference to the node, not
+  // a ready tag: on a single-node subscription the tag is different altogether ("proxy", there's no
+  // group), and the quarantine and usableNodes may have dropped the node from this build. We build the map
+  // from the nodes that actually made it into the config, and search first by
+  // the hash tag, then by name. Not found — resolveRuleTarget returns null, and
+  // the rule goes to protectedOutbound instead of referencing a nonexistent tag.
+  const outboundByNodeTag = new Map();
+  const outboundByNodeName = new Map();
+  nodes.forEach((node, i) => {
+    const actual = useUrltest ? nodeTag(i, node) : "proxy";
+    outboundByNodeTag.set(nodeTag(i, node), actual);
+    const name = String(node?.name || "").trim();
+    if (name && !outboundByNodeName.has(name)) outboundByNodeName.set(name, actual);
+  });
+  const resolveRuleTarget = (rule) => {
+    // WARP as a target exists only when the endpoint is built: otherwise there's no "warp" tag
+    // in the config at all.
+    if (rule?.action === "warp") return warpEndpoint ? "warp" : null;
+    if (rule?.action !== "node") return null;
+    const tag = String(rule?.target?.tag || "").trim();
+    if (tag && outboundByNodeTag.has(tag)) return outboundByNodeTag.get(tag);
+    const name = String(rule?.target?.name || "").trim();
+    return (name && outboundByNodeName.get(name)) || null;
+  };
+
+  const route = buildRoute(opts, effectiveMode, protectedOutbound, runtime.strictPrivacy, resolveRuleTarget);
+  const { vlessOutbounds, nodeEndpoints, xrayConfig, sidecars } = buildNodeTransports(nodes, opts, {
+    tagFor: (node, i) => useUrltest ? nodeTag(i, node) : "proxy",
+    pinServerResolver: runtime.strictPrivacy || !!opts.route?.resolveDestination,
+    xray, bridgePorts, testUrl,
   });
 
   let outbounds;

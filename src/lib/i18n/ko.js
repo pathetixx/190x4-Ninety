@@ -201,8 +201,9 @@ export const ko = {
     toastAuto: "자동 모드",
     toastSwitched: "서버를 전환했습니다",
     toastSwitchErr: "전환할 수 없습니다: {err}",
-    toastRetested: "모든 서버를 다시 측정했습니다",
-    toastTestErr: "테스트 오류: {err}",
+    testUnavailable: "지연 시간을 측정하지 못했습니다. 다시 시도하세요.",
+    testNoReply: "서버가 응답하지 않았습니다",
+    testIncomplete: "{total}개 중 {alive}개가 응답했습니다. {skipped}개는 확인하지 못했습니다.",
   },
 
   dpi: {

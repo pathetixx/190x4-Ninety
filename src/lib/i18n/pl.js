@@ -213,8 +213,9 @@ export const pl = {
     toastAuto: "Tryb auto",
     toastSwitched: "Przełączono serwer",
     toastSwitchErr: "Nie udało się przełączyć: {err}",
-    toastRetested: "Zmierzono ponownie wszystkie serwery",
-    toastTestErr: "Błąd testu: {err}",
+    testUnavailable: "Nie udało się zmierzyć opóźnienia. Spróbuj ponownie.",
+    testNoReply: "Serwer nie odpowiedział",
+    testIncomplete: "Odpowiedziało {alive} z {total}. Nie udało się sprawdzić {skipped}.",
   },
 
   dpi: {

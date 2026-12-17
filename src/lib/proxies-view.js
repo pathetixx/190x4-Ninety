@@ -7,6 +7,9 @@ import {
   lastDelay, gradeDelay,
 } from "/lib/clash-api.js";
 import { getActiveSource, selectableServers } from "/lib/singbox.js";
+import { loadOptions } from "/lib/options.js";
+import { uid } from "/lib/uid.js";
+import { measurementMode, measureServers } from "/lib/server-measurement.js";
 import { FLAGS_BASE, flagIsoFromName, stripFlag } from "/lib/flags.js";
 import { escapeHtml, escapeAttr } from "/lib/esc.js";
 import { isContextMenuKey, openPMenu } from "/lib/pmenu.js";
@@ -35,9 +38,16 @@ let pollTimer = null;
 // determined from pollTimer — we keep a separate flag.
 let viewActive = false;
 let testingAll = false;
-// "Measure all" progress: { done, total }. null — no run in progress.
+// "Measure all" progress: { done, alive, total }. null — no run in progress.
 let sweep = null;
 let lastClashSnapshot = null;
+// Results from a short-lived core can inform sorting and recommendations,
+// never the active connection, selector or home screen's live indicator.
+let idleResults = { proxies: {} };
+let measurement = null;
+let getConnection = () => null;
+let invoke;
+let onIdleNodeSelected;
 // Local optimistic active: after a click we highlight right away, without waiting for polling.
 let optimisticActiveTag = null;
 let optimisticUntilTs = 0;
@@ -151,10 +161,11 @@ export function snapshotCanSelectTag(clashData, nodes, tag) {
 
 const sleep = (ms) => new Promise(resolve => setTimeout(resolve, ms));
 
-async function readMatchingSnapshot(nodes, { attempts = 1 } = {}) {
+async function readMatchingSnapshot(nodes, { attempts = 1, fresh = false } = {}) {
   for (let attempt = 0; attempt < attempts; attempt++) {
+    if (measurementMode(getConnection()) !== "live") return null;
     try {
-      const data = await getProxies();
+      const data = await getProxies(undefined, { fresh });
       if (snapshotMatchesSource(data, nodes)) return data;
     } catch {}
     if (attempt + 1 < attempts) await sleep(SOURCE_READY_BACKOFF_MS * (attempt + 1));
@@ -401,7 +412,7 @@ function nodeRowHtml(n, ctx) {
   const fallback = iso ? iso.toUpperCase() : (cleanName.slice(0, 2).toUpperCase() || "?");
   const isPinned = n.clashTag === ctx.selectorTag && ctx.selectorTag !== "auto";
   const isLive = n.clashTag === ctx.liveTag;
-  const pending = ctx.testing && !hs.length;
+  const pending = measurement?.pending.has(n.clashTag) ?? false;
   return `
     <div class="n-row nt-row prox" data-active="${isPinned}" data-live="${isLive}" data-pending="${pending}"
          data-tag="${escapeAttr(n.clashTag)}" role="button" tabindex="-1" title="${escapeAttr(countryOf(n))}">
@@ -475,11 +486,11 @@ function recHtml(nodes, ctx) {
   const leaderNode = ctx.selectorTag === "auto" && ctx.liveTag
     ? nodes.find(n => n.clashTag === ctx.liveTag) || null
     : null;
-  const autoPick = ctx.selectorTag === "auto" ? leaderNode : rankedTop;
+  const autoPick = !ctx.idle && ctx.selectorTag === "auto" ? leaderNode : rankedTop;
   const autoDelay = autoPick ? currentDelay(ctx.clashData, autoPick.clashTag) : 0;
   const autoSub = !autoPick
     ? t("proxies.autoIdle")
-    : ctx.selectorTag === "auto"
+    : !ctx.idle && ctx.selectorTag === "auto"
       ? t("proxies.autoNow", { name: cleanNameOf(autoPick.name) || autoPick.host })
       : t("proxies.autoWould", { name: cleanNameOf(autoPick.name) || autoPick.host });
 
@@ -496,14 +507,16 @@ function recHtml(nodes, ctx) {
 
   // No measurements yet: "Auto" stays, and instead of the list there's an explanation and an action.
   if (!ranked.length) {
+    const checked = ctx.idle && Object.keys(ctx.clashData.proxies).length;
+    const title = checked ? tn("proxies.metaAlive", 0, { total: checked }) : t("proxies.firstIdle");
     box.innerHTML = head("") + `
       <div class="n-plate rec__body" id="rec-body"${recOpen ? "" : " hidden"}>
         ${autoRow}
         <div class="first">
           <span class="n-empty__i">${ctx.testing ? ICON_GAUGE : ICON_PULSE}</span>
           <div class="first__t">
-            <div class="n-primary">${ctx.testing ? t("proxies.firstMeasuring") : t("proxies.firstIdle")}</div>
-            <div class="n-meta">${ctx.testing ? t("proxies.firstWait") : t("proxies.firstHint")}</div>
+            <div class="n-primary">${ctx.testing ? t("proxies.firstMeasuring") : title}</div>
+            <div class="n-meta">${ctx.testing ? t("proxies.firstWait") : checked ? "" : t("proxies.firstHint")}</div>
           </div>
           ${ctx.testing ? "" : `<button class="btn btn--sm btn--primary" type="button" data-act="test">${ICON_REFRESH}<span>${t("proxies.testNow")}</span></button>`}
         </div>
@@ -651,7 +664,7 @@ function patchDelayCells(grid, pool, ctx) {
     const hs = historyOf(ctx.clashData, tag);
     const delay = currentDelay(ctx.clashData, tag);
     const stale = isStaleDelay(ctx.clashData, tag);
-    const pending = ctx.testing && !hs.length;
+    const pending = measurement?.pending.has(tag) ?? false;
     const key = `${delay}|${hs.length}|${pending ? 1 : 0}|${stale ? 1 : 0}`;
     if (rowState.get(tag) === key) continue;
     const row = grid.querySelector(`.nt-row[data-tag="${CSS.escape(tag)}"]`);
@@ -686,7 +699,7 @@ function render(nodes, selectorTag, effectiveTag, clashData, options = {}) {
   }
 }
 
-function renderTable(nodes, selectorTag, effectiveTag, clashData, { strict = false } = {}, source) {
+function renderTable(nodes, selectorTag, effectiveTag, clashData, { strict = false, idle = false } = {}, source) {
   const grid = $("proxies-grid");
   const metaEl = $("proxies-meta");
   if (!grid) return;
@@ -694,8 +707,8 @@ function renderTable(nodes, selectorTag, effectiveTag, clashData, { strict = fal
   const favs = getFavourites(source);
   const multi = nodes.length >= 2 && !strict;
   // Pinned by me ≠ what the traffic actually goes through. In "Auto" these are different rows.
-  const liveTag = selectorTag === "auto" ? effectiveTag : selectorTag;
-  const ctx = { clashData, selectorTag, liveTag, favs, multi, testing: testingAll };
+  const liveTag = idle ? null : selectorTag === "auto" ? effectiveTag : selectorTag;
+  const ctx = { clashData, selectorTag, liveTag, favs, multi, idle, testing: testingAll };
 
   if (!nodes.length) {
     grid.innerHTML = `<div class="n-empty"><span class="n-empty__i">${ICON_SERVER}</span>
@@ -726,7 +739,7 @@ function renderTable(nodes, selectorTag, effectiveTag, clashData, { strict = fal
   const SEP = "\u0001";
   const sigParts = [
     selectorTag, effectiveTag, query, sortState.key, sortState.dir,
-    grouped, recOpen, strict, testingAll, !!sortFreeze,
+    grouped, recOpen, strict, idle, testingAll, !!sortFreeze,
     [...favs].sort().join(","), [...collapsedGroups].sort().join(","),
   ];
   for (const n of pool) sigParts.push(n.clashTag);
@@ -752,6 +765,11 @@ function renderTable(nodes, selectorTag, effectiveTag, clashData, { strict = fal
       metaEl.textContent = tn("proxies.metaFound", pool.length, { total: nodes.length });
     } else if (strict) {
       metaEl.textContent = t("proxies.meta", { srv: tn("prof.srvN", nodes.length), alive: "—", mode: t("proxies.strictPinned") });
+    } else if (idle) {
+      const status = t("proxies.metaIdle", { srv: tn("prof.srvN", nodes.length) });
+      const count = sweep ? t("proxies.metaTesting", sweep)
+        : tn("proxies.metaAlive", alive, { total: nodes.length });
+      metaEl.textContent = sweep || Object.keys(clashData.proxies).length ? `${status} · ${count}` : status;
     } else {
       const liveNode = nodes.find(n => n.clashTag === liveTag);
       const pin = selectorTag === "auto"
@@ -760,7 +778,7 @@ function renderTable(nodes, selectorTag, effectiveTag, clashData, { strict = fal
       // During a run we show progress, not the total: otherwise the counter crawls
       // up from zero and looks like "the subscription died".
       const tail = sweep
-        ? t("proxies.metaTesting", { done: sweep.done, total: sweep.total, alive })
+        ? t("proxies.metaTesting", sweep)
         : tn("proxies.metaAlive", alive, { total: nodes.length });
       metaEl.innerHTML = metaLineHtml(pin, tail);
     }
@@ -888,7 +906,7 @@ function renderTable(nodes, selectorTag, effectiveTag, clashData, { strict = fal
   // Fingerprints of what's drawn — so that the next patch touches only what changed.
   for (const node of pool) {
     const hs = historyOf(clashData, node.clashTag);
-    const pending = ctx.testing && !hs.length;
+    const pending = measurement?.pending.has(node.clashTag) ?? false;
     rowState.set(node.clashTag, `${currentDelay(clashData, node.clashTag)}|${hs.length}`
       + `|${pending ? 1 : 0}|${isStaleDelay(clashData, node.clashTag) ? 1 : 0}`);
   }
@@ -901,6 +919,9 @@ function renderTable(nodes, selectorTag, effectiveTag, clashData, { strict = fal
 
 // ── render: related states ─────────────────────────
 function effectiveSelectorTag(clashData) {
+  if (getConnection()?.state === "idle") {
+    return getRememberedProxySelection(getActiveSource()) || "auto";
+  }
   // the optimistic override lives 4 s — until the backend confirms
   if (optimisticActiveTag && Date.now() < optimisticUntilTs) return optimisticActiveTag;
   return pickSelectorNow(clashData);
@@ -908,6 +929,10 @@ function effectiveSelectorTag(clashData) {
 
 function renderApplying(nodes) {
   if (strictPrivacyEnabled()) { renderStrict(nodes); return; }
+  if (getConnection()?.state === "idle") {
+    render(nodes, effectiveSelectorTag(null), null, idleResults, { idle: true });
+    return;
+  }
   invalidateRender();
   render(nodes, null, null, null);
   const metaEl = $("proxies-meta");
@@ -925,16 +950,23 @@ function renderStrict(nodes = nodesFromSource()) {
   render(nodes, selectedTag, selectedTag, null, { strict: true });
 }
 
-async function refresh({ retry = false } = {}) {
+async function refresh({ retry = false, fresh = false } = {}) {
   if (strictPrivacyEnabled()) {
     renderStrict();
     return;
   }
-  setRetestVisible(true);
   const generation = sourceGeneration;
   const nodes = nodesFromSource();
+  setRetestVisible(nodes.length > 0);
+  if (measurementMode(getConnection()) !== "live") {
+    lastClashSnapshot = null;
+    lastEffectiveTag = null;
+    renderApplying(nodes);
+    return;
+  }
   const data = await readMatchingSnapshot(nodes, {
     attempts: retry ? SOURCE_READY_RETRIES : 1,
+    fresh,
   });
   if (generation !== sourceGeneration) return;
   if (!data) {
@@ -984,6 +1016,14 @@ async function handleNodeClick(card, onToast) {
   // A single source has no Selector: the card is already the active
   // final outbound, so PUT /proxies/proxy isn't allowed here.
   if (nodes.length < 2) return;
+
+  if (measurementMode(getConnection()) === "idle") {
+    if (tag !== "auto" && !nodes.some(n => n.clashTag === tag)) return;
+    rememberProxySelection(getActiveSource(), tag);
+    onIdleNodeSelected?.();
+    renderApplying(nodes);
+    return;
+  }
 
   const data = await readMatchingSnapshot(nodes, { attempts: 2 });
   if (generation !== sourceGeneration) return;
@@ -1064,12 +1104,13 @@ export function onProxiesViewLeave() {
   viewActive = false;
   stopPoll();
   sourceGeneration++;
-  testingAll = false;
-  sweep = null;
+  cancelServerMeasurement();
 }
 
 export function resetProxiesViewForSourceChange() {
   sourceGeneration++;
+  cancelServerMeasurement();
+  idleResults = { proxies: {} };
   lastClashSnapshot = null;
   optimisticActiveTag = null;
   optimisticUntilTs = 0;
@@ -1107,24 +1148,29 @@ export function rerenderProxiesView() {
     renderStrict();
     return;
   }
+  if (getConnection()?.state === "idle") {
+    renderApplying(nodesFromSource());
+    return;
+  }
   const data = lastClashSnapshot;
   render(nodesFromSource(), effectiveSelectorTag(data), pickEffectiveNode(data), data);
 }
 
 export function mountProxiesView({
   onToast,
+  getConnection: readConnection,
+  invoke: invokeNative,
+  onIdleNodeSelected: idleNodeSelected,
   isStrictPrivacy: strictPrivacyGetter,
   onStrictNodeSelected: strictNodeSelected,
 } = {}) {
+  if (typeof readConnection === "function") getConnection = readConnection;
+  invoke = invokeNative;
+  onIdleNodeSelected = idleNodeSelected;
   if (typeof strictPrivacyGetter === "function") isStrictPrivacy = strictPrivacyGetter;
   onStrictNodeSelected = typeof strictNodeSelected === "function" ? strictNodeSelected : null;
 
-  const rerender = () => {
-    invalidateRender();
-    if (strictPrivacyEnabled()) renderStrict();
-    else render(nodesFromSource(), effectiveSelectorTag(lastClashSnapshot),
-                pickEffectiveNode(lastClashSnapshot), lastClashSnapshot);
-  };
+  const rerender = rerenderProxiesView;
 
   const screen = document.querySelector('.screen[data-view="proxies"]');
 
@@ -1258,62 +1304,7 @@ export function mountProxiesView({
   $("proxies-group")?.querySelectorAll("button").forEach(x =>
     x.setAttribute("aria-pressed", String((x.dataset.g === "country") === grouped)));
 
-  // ── measure all ──
-  const testBtn = $("proxies-test");
-  testBtn?.addEventListener("click", async () => {
-    if (strictPrivacyEnabled()) return;
-    if (testingAll) return;
-    testingAll = true;
-    const generation = sourceGeneration;
-    testBtn.dataset.testing = "true";
-    testBtn.disabled = true;
-    rerender();
-    try {
-      const nodes = nodesFromSource();
-      const ready = await readMatchingSnapshot(nodes, { attempts: SOURCE_READY_RETRIES });
-      if (generation !== sourceGeneration) return;
-      if (!ready) {
-        onToast?.(t("conn.applyingSettings"), "info", 2400);
-        renderApplying(nodes);
-        return;
-      }
-      lastClashSnapshot = ready;
-      // We fix the order the user sees right now: from here on rows
-      // are only updated in place. If the table isn't drawn yet, there's nothing to freeze —
-      // then the run goes with the regular rebuild.
-      const drawn = [...($("proxies-grid")?.querySelectorAll(".nt-row[data-tag]") || [])];
-      sortFreeze = drawn.length ? new Map(drawn.map((el, i) => [el.dataset.tag, i])) : null;
-      invalidateRender();
-      // refresh along the way — the list comes alive progressively, without waiting for all nodes
-      let last = 0;
-      sweep = { done: 0, total: new Set(nodes.map(n => n.clashTag)).size };
-      await testAllNodes(nodes, (done) => {
-        if (generation !== sourceGeneration) return;
-        if (sweep) sweep.done = done;
-        // Each refresh is a /proxies response for all nodes of the subscription: over a hundred
-        // kilobytes of JSON through IPC. Updating the list once a second is
-        // lively enough, and the window isn't busy parsing responses.
-        const now = Date.now();
-        if (now - last > 1000) { last = now; refresh(); }
-      }, () => generation === sourceGeneration);
-      sweep = null;
-      if (generation !== sourceGeneration) return;
-      onToast?.(t("proxies.toastRetested"), "success", 1600);
-      await refresh();
-    } catch (e) {
-      onToast?.(t("proxies.toastTestErr", { err: e?.message || e }), "error", 2500);
-    } finally {
-      testingAll = false;
-      sweep = null;
-      // We unfreeze the order and rebuild the list once — with the final
-      // sorting by fresh measurements.
-      sortFreeze = null;
-      invalidateRender();
-      delete testBtn.dataset.testing;
-      testBtn.disabled = false;
-      rerender();
-    }
-  });
+  $("proxies-test")?.addEventListener("click", () => runMeasurement(null, onToast));
 
   document.addEventListener("click", (e) => {
     if (!e.target.closest("#rec-pop") && !e.target.closest("#rec-why")) hideScorePopover();
@@ -1362,6 +1353,7 @@ function openNodeMenu(anchor, row, onToast, opts = {}) {
   const tag = row?.dataset.tag;
   const node = tag && nodesFromSource().find(n => n.clashTag === tag);
   if (!node) return;
+  const generation = sourceGeneration;
   const fav = getFavourites(getActiveSource()).has(tag);
   // An action that won't change anything must not look clickable:
   // on an already selected server the item shows a state, not an offer.
@@ -1371,11 +1363,13 @@ function openNodeMenu(anchor, row, onToast, opts = {}) {
       ? { state: true, label: t("proxies.menuAlready"), icon: ICON_CHECK }
       : { id: "pin", label: t("proxies.menuPin"), icon: ICON_BOLT },
     { id: "fav", label: fav ? t("proxies.favOff") : t("proxies.favOn"), icon: ICON_STAR },
-    { id: "test", label: t("proxies.menuTestOne"), icon: ICON_GAUGE },
+    ...(!strictPrivacyEnabled() && !measurement
+      ? [{ id: "test", label: t("proxies.menuTestOne"), icon: ICON_GAUGE }] : []),
   ], {
     align: "end",
     ...opts,
     onSelect: async (act) => {
+      if (generation !== sourceGeneration) return;
       if (act === "pin") { handleNodeClick(row, onToast); return; }
       if (act === "fav") {
         const on = toggleFavourite(getActiveSource(), tag);
@@ -1384,45 +1378,117 @@ function openNodeMenu(anchor, row, onToast, opts = {}) {
         onToast?.(on ? t("proxies.favToastOn") : t("proxies.favToastOff"), "success", 1400);
         return;
       }
-      try { await testNode(tag, { timeoutMs: 5000 }); invalidateRender(); await refresh(); }
-      catch (e2) { onToast?.(t("proxies.toastTestErr", { err: e2?.message || e2 }), "error", 2500); }
+      if (act === "test") await runMeasurement(tag, onToast);
     },
   });
 }
 
-// Retesting ALL nodes one by one via /proxies/{tag}/delay (patched to unified →
-// accurate, and EVERY call re-measures). The group endpoint would also re-measure everything,
-// but with one node at a time the progress is visible, and the run survives leaving the screen.
-//
-// The run time is determined not by live servers but by dead ones: almost all of it goes to
-// waiting for those who won't answer. So the count is based on how many of those we wait for
-// simultaneously. The order is by the last known latency: a server that was already
-// fast is checked first, and the list comes alive from the top rows rather than in
-// the subscription's random order.
-// A measurement costs about four round trips to the target through the server: even a distant
-// node fits into a couple of seconds, so four are more than enough, and everything
-// beyond is waiting for those who will never answer. Twenty simultaneous
-// connections go unnoticed on a home connection (a browser opens more), while
-// a run on a three-hundred-node subscription fits into less than a minute instead of
-// three. We don't go higher: the gain is already small, and a burst of requests through
-// IPC is noticeable in window responsiveness.
-const TEST_ALL_CONCURRENCY = 24;
-const TEST_ALL_TIMEOUT_MS = 4000;
+function clearMeasurement() {
+  measurement = null;
+  testingAll = false;
+  sweep = null;
+  sortFreeze = null;
+  const button = $("proxies-test");
+  if (button) {
+    delete button.dataset.testing;
+    button.disabled = false;
+  }
+  invalidateRender();
+}
 
-async function testAllNodes(nodes, onProgress, shouldContinue = () => true) {
-  const tags = [...new Set(nodes.map(n => n.clashTag))]
-    .sort((a, b) => (currentDelay(lastClashSnapshot, a) || 1e9) - (currentDelay(lastClashSnapshot, b) || 1e9));
-  let i = 0;
-  let done = 0;
-  async function worker() {
-    while (i < tags.length) {
-      if (!shouldContinue()) return;
-      const tag = tags[i++];
-      try { await testNode(tag, { timeoutMs: TEST_ALL_TIMEOUT_MS }); } catch {}
-      done++;
-      if (!shouldContinue()) return;
-      try { onProgress?.(done); } catch {}
+export function cancelServerMeasurement() {
+  if (!measurement) return;
+  if (measurement.mode === "idle") {
+    void invoke("cancel_idle_measurement", { id: measurement.id }).catch(() => {});
+  }
+  clearMeasurement();
+}
+
+async function runMeasurement(tag, onToast) {
+  if (measurement || !viewActive || strictPrivacyEnabled()) return;
+  const connection = getConnection();
+  const mode = measurementMode(connection);
+  if (!mode) {
+    onToast?.(t("proxies.testUnavailable"), "info", 2500);
+    return;
+  }
+  const source = getActiveSource();
+  const nodes = nodesFromSource();
+  const data = mode === "idle" ? idleResults : lastClashSnapshot;
+  const selected = nodes.filter(node => !tag || node.clashTag === tag)
+    .sort((a, b) => (currentDelay(data, a.clashTag) || 1e9) - (currentDelay(data, b.clashTag) || 1e9));
+  if (!selected.length) return;
+  const run = { id: uid(), mode, pending: new Set(selected.map(n => n.clashTag)) };
+  const current = () => {
+    if (measurement !== run || strictPrivacyEnabled()) return false;
+    const now = getConnection();
+    return measurementMode(now) === mode && now.epoch === connection.epoch
+      && now.session === connection.session;
+  };
+  measurement = run;
+  testingAll = !tag;
+  const button = $("proxies-test");
+  if (button) {
+    button.dataset.testing = "true";
+    button.disabled = true;
+  }
+  if (!tag) {
+    sweep = { done: 0, alive: 0, total: run.pending.size };
+    const drawn = [...($("proxies-grid")?.querySelectorAll(".nt-row[data-tag]") || [])];
+    sortFreeze = drawn.length ? new Map(drawn.map((el, i) => [el.dataset.tag, i])) : null;
+  }
+  try {
+    rerenderProxiesView();
+    if (mode === "live") {
+      const ready = await readMatchingSnapshot(nodes, { attempts: SOURCE_READY_RETRIES, fresh: true });
+      if (!current()) return;
+      if (!ready) {
+        onToast?.(t("proxies.testUnavailable"), "info", 2500);
+        return;
+      }
+      lastClashSnapshot = ready;
+    } else {
+      pruneProbeHistory(source, nodes.map(n => n.clashTag));
+    }
+    let last = 0;
+    const summary = await measureServers({
+      nodes: selected, connection, id: run.id, timeoutMs: tag ? 5000 : 4000,
+      options: mode === "idle" ? loadOptions() : null, invoke, testNode, current,
+      onResults(results, progress) {
+        for (const result of results) run.pending.delete(result.tag);
+        if (!tag) sweep = progress;
+        if (mode === "idle") {
+          for (const { tag: key, delay } of results) {
+            // A rejected config was never measured. Keep its previous point
+            // archived rather than adding a timeout to the server's history.
+            if (delay === null) delete idleResults.proxies[key];
+            else idleResults.proxies[key] = { history: [{ time: run.id, delay }] };
+          }
+          recordProbes(source, idleResults, results.map(r => r.tag));
+          renderApplying(nodes);
+        } else if (progress.done < progress.total && Date.now() - last > 1000) {
+          last = Date.now();
+          void refresh();
+        }
+      },
+    });
+    if (!summary || !current()) return;
+    if (mode === "live") await refresh({ fresh: true });
+    if (!current()) return;
+    const { alive, total, skipped } = summary;
+    if (skipped) {
+      onToast?.(tag ? t("proxies.testUnavailable") : t("proxies.testIncomplete", summary), "warn", 3600);
+    } else if (!tag || !alive) {
+      onToast?.(tag ? t("proxies.testNoReply") : tn("proxies.metaAlive", alive, { total }),
+        alive === total ? "success" : alive ? "warn" : "error", 2600);
+    }
+  } catch {
+    // Engine errors can contain private config details. Keep them out of the toast.
+    if (current()) onToast?.(t("proxies.testUnavailable"), "warn", 3200);
+  } finally {
+    if (measurement === run) {
+      clearMeasurement();
+      rerenderProxiesView();
     }
   }
-  await Promise.all(Array.from({ length: Math.min(TEST_ALL_CONCURRENCY, tags.length) }, worker));
 }

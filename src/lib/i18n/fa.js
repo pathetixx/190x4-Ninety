@@ -205,8 +205,9 @@ export const fa = {
     toastAuto: "حالت خودکار",
     toastSwitched: "سرور تغییر کرد",
     toastSwitchErr: "تعویض نشد: {err}",
-    toastRetested: "همهٔ سرورها دوباره اندازه‌گیری شدند",
-    toastTestErr: "خطای آزمایش: {err}",
+    testUnavailable: "اندازه‌گیری تأخیر ممکن نشد. دوباره تلاش کنید.",
+    testNoReply: "سرور پاسخی نداد",
+    testIncomplete: "از {total} سرور، {alive} سرور پاسخ دادند. بررسی {skipped} سرور ممکن نبود.",
   },
 
   dpi: {
