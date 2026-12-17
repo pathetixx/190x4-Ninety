@@ -18,6 +18,7 @@ use tokio::sync::oneshot;
 const MAX_NODES: usize = 24;
 const MAX_BRIDGES: usize = 4;
 const INVALID: &str = "invalid_probe";
+const REJECTED: &str = "probe_rejected";
 const FAILED: &str = "probe_failed";
 const BUSY: &str = "probe_unavailable";
 type Delays = HashMap<String, u64>;
@@ -245,7 +246,9 @@ impl Engines {
     fn check(&mut self) -> Result<(), &'static str> {
         for child in &mut self.children {
             if child.try_wait().map_err(|_| FAILED)?.is_some() {
-                return Err(FAILED);
+                // A single invalid outbound can make the whole engine exit.
+                // The caller can isolate it without retrying spawn/IPC failures.
+                return Err(REJECTED);
             }
         }
         Ok(())
@@ -369,7 +372,7 @@ async fn run_batch(
         }
     })
     .await
-    .map_err(|_| FAILED)??;
+    .map_err(|_| REJECTED)??;
 
     let probe = |tag: String| {
         let (client, secret, url) = (&client, &secret, &spec.url);

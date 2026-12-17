@@ -223,6 +223,7 @@ export const ar = {
     toastSwitchErr: "تعذّر التبديل: {err}",
     testUnavailable: "تعذّر قياس زمن الاستجابة. حاول مرة أخرى.",
     testNoReply: "لم يستجب الخادم",
+    testIncomplete: "استجاب {alive} من أصل {total}. تعذّر فحص {skipped}.",
   },
 
   dpi: {

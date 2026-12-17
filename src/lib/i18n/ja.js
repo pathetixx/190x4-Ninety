@@ -203,6 +203,7 @@ export const ja = {
     toastSwitchErr: "切り替えできませんでした: {err}",
     testUnavailable: "遅延を測定できませんでした。もう一度お試しください。",
     testNoReply: "サーバーからの応答がありませんでした",
+    testIncomplete: "{total} 台中 {alive} 台が応答しました。{skipped} 台は測定できませんでした。",
   },
 
   dpi: {

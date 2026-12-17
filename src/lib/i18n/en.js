@@ -207,6 +207,7 @@ export const en = {
     toastSwitchErr: "Couldn't switch: {err}",
     testUnavailable: "Couldn't measure latency. Please try again.",
     testNoReply: "The server didn't respond",
+    testIncomplete: "{alive} of {total} responded. Couldn't test {skipped}.",
   },
 
   dpi: {

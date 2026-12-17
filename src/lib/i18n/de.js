@@ -207,6 +207,7 @@ export const de = {
     toastSwitchErr: "Wechsel fehlgeschlagen: {err}",
     testUnavailable: "Die Latenz konnte nicht gemessen werden. Bitte erneut versuchen.",
     testNoReply: "Der Server hat nicht geantwortet",
+    testIncomplete: "{alive} von {total} haben geantwortet. {skipped} konnten nicht geprüft werden.",
   },
 
   dpi: {

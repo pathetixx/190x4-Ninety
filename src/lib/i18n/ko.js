@@ -203,6 +203,7 @@ export const ko = {
     toastSwitchErr: "전환할 수 없습니다: {err}",
     testUnavailable: "지연 시간을 측정하지 못했습니다. 다시 시도하세요.",
     testNoReply: "서버가 응답하지 않았습니다",
+    testIncomplete: "{total}개 중 {alive}개가 응답했습니다. {skipped}개는 확인하지 못했습니다.",
   },
 
   dpi: {

@@ -211,6 +211,7 @@ export const fr = {
     toastSwitchErr: "Changement impossible : {err}",
     testUnavailable: "Impossible de mesurer la latence. Réessayez.",
     testNoReply: "Le serveur n’a pas répondu",
+    testIncomplete: "{alive} sur {total} ont répondu. Impossible d’en tester {skipped}.",
   },
 
   dpi: {

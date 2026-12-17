@@ -60,7 +60,36 @@ test("bounded idle batches deduplicate tags and count only the current valid ans
   });
   assert.deepEqual(calls, [["measure_idle_servers", 24], ["measure_idle_servers", 1]]);
   assert.deepEqual(progress, [{ done: 24, alive: 1, total: 25 }, { done: 25, alive: 2, total: 25 }]);
-  assert.deepEqual(summary, { alive: 2, total: 25 });
+  assert.deepEqual(summary, { alive: 2, total: 25, skipped: 0 });
+});
+
+test("one rejected config does not hide the rest of the batch or the next server", async () => {
+  const results = [];
+  const summary = await measureServers({
+    ...base, nodes: rows(25),
+    invoke: async (_, { spec }) => {
+      if (spec.outbounds.some(o => o.tag === "node-3")) throw "probe_rejected";
+      return Object.fromEntries(spec.outbounds.map(o => [o.tag, 34]));
+    },
+    onResults: part => results.push(...part),
+  });
+  assert.deepEqual(summary, { alive: 24, total: 25, skipped: 1 });
+  assert.deepEqual(results.filter(row => row.delay === null), [{ tag: "node-3", delay: null }]);
+  assert.equal(results.at(-1).tag, "node-24");
+});
+
+test("retry budget is shared, and refused or cancelled checks cannot trigger retries", async () => {
+  let calls = 0;
+  const summary = await measureServers({
+    ...base, nodes: rows(48), invoke: async () => { calls++; throw "probe_rejected"; },
+  });
+  assert.deepEqual(summary, { alive: 0, total: 48, skipped: 48 });
+  assert.ok(calls <= 18);
+  calls = 0;
+  await assert.rejects(measureServers({
+    ...base, nodes: rows(25), invoke: async () => { calls++; throw "probe_unavailable"; },
+  }), error => error === "probe_unavailable");
+  assert.equal(calls, 1);
 });
 
 test("bridges use planned loopback ports and cancellation during planning starts nothing", async () => {
@@ -112,8 +141,8 @@ test("a live session uses its captured identity even on failures and never falls
     },
   });
   assert.deepEqual(tokens, [session, session, session]);
-  assert.deepEqual(result, { alive: 1, total: 3 });
+  assert.deepEqual(result, { alive: 1, total: 3, skipped: 0 });
   assert.deepEqual(await measureServers({
     ...base, connection, testNode: async () => { throw new Error("core stopped"); },
-  }), { alive: 0, total: 1 });
+  }), { alive: 0, total: 1, skipped: 0 });
 });

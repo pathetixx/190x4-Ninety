@@ -207,6 +207,7 @@ export const tr = {
     toastSwitchErr: "Değiştirilemedi: {err}",
     testUnavailable: "Gecikme ölçülemedi. Tekrar deneyin.",
     testNoReply: "Sunucu yanıt vermedi",
+    testIncomplete: "{total} sunucudan {alive} tanesi yanıt verdi. {skipped} sunucu test edilemedi.",
   },
 
   dpi: {

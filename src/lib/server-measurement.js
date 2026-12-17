@@ -17,6 +17,9 @@ function delayOf(delay) {
 // server. Xray shares a single bridge for the entire batch.
 const CONCURRENCY = 24;
 const MAX_BRIDGES = 4;
+// Five splits isolate any one bad row in a batch of 24. Limit retries across
+// the whole run in case the same startup failure affects every server.
+const MAX_SPLITS = 8;
 function* idleBatches(nodes) {
   let batch = [], bridges = 0;
   for (const node of nodes) {
@@ -40,11 +43,12 @@ export async function measureServers({
   const mode = measurementMode(connection);
   if (!mode || !current()) return null;
   const unique = [...new Map(nodes.map(node => [node.clashTag, node])).values()];
-  let done = 0, alive = 0;
+  let done = 0, alive = 0, skipped = 0;
   function publish(batch, delays) {
     if (!current()) return;
     const results = batch.map(({ clashTag }) => {
-      const delay = delayOf(delays[clashTag]);
+      const delay = delays === null ? null : delayOf(delays[clashTag]);
+      if (delay === null) skipped++;
       if (delay) alive++;
       done++;
       return { tag: clashTag, delay };
@@ -53,15 +57,37 @@ export async function measureServers({
   }
 
   if (mode === "idle") {
-    for (const batch of idleBatches(unique)) {
-      if (!current()) return null;
+    let remainingSplits = MAX_SPLITS;
+    async function isolate(batch) {
+      if (!current()) return;
+      if (batch.length === 1 || remainingSplits === 0) {
+        publish(batch, null);
+        return;
+      }
+      remainingSplits--;
+      const mid = Math.floor(batch.length / 2);
+      await check(batch.slice(0, mid));
+      await check(batch.slice(mid));
+    }
+    async function check(batch) {
+      if (!current()) return;
       const needs = bridgeNeeds(batch);
       const ports = Object.values(needs).some(Boolean)
         ? await invoke("plan_bridge_ports", { needs }) : undefined;
-      if (!current()) return null;
-      const spec = buildIdleProbe(batch, options, ports);
-      const delays = await invoke("measure_idle_servers", { id, spec, timeoutMs });
+      if (!current()) return;
+      let spec, delays;
+      try { spec = buildIdleProbe(batch, options, ports); }
+      catch { return isolate(batch); }
+      try { delays = await invoke("measure_idle_servers", { id, spec, timeoutMs }); }
+      catch (error) {
+        if (error === "probe_rejected" || error === "invalid_probe") return isolate(batch);
+        throw error;
+      }
       publish(batch, delays);
+    }
+    for (const batch of idleBatches(unique)) {
+      if (!current()) return null;
+      await check(batch);
     }
   } else {
     let next = 0;
@@ -78,5 +104,5 @@ export async function measureServers({
     }
     await Promise.all(Array.from({ length: Math.min(CONCURRENCY, unique.length) }, worker));
   }
-  return current() ? { alive, total: done } : null;
+  return current() ? { alive, total: done, skipped } : null;
 }

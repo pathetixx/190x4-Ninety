@@ -203,6 +203,7 @@ export const zh = {
     toastSwitchErr: "切换失败：{err}",
     testUnavailable: "无法测量延迟，请重试。",
     testNoReply: "服务器未响应",
+    testIncomplete: "共 {total} 台服务器，{alive} 台已响应，{skipped} 台无法测试。",
   },
 
   dpi: {

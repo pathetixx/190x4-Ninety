@@ -215,6 +215,7 @@ export const uk = {
     toastSwitchErr: "Не вдалося перемкнути: {err}",
     testUnavailable: "Не вдалося виміряти затримку. Спробуйте ще раз.",
     testNoReply: "Сервер не відповів",
+    testIncomplete: "Відповіли {alive} із {total}. Не вдалося перевірити {skipped}.",
   },
 
   dpi: {

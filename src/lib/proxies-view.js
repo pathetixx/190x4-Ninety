@@ -1459,7 +1459,10 @@ async function runMeasurement(tag, onToast) {
         if (!tag) sweep = progress;
         if (mode === "idle") {
           for (const { tag: key, delay } of results) {
-            idleResults.proxies[key] = { history: [{ time: run.id, delay }] };
+            // A rejected config was never measured. Keep its previous point
+            // archived rather than adding a timeout to the server's history.
+            if (delay === null) delete idleResults.proxies[key];
+            else idleResults.proxies[key] = { history: [{ time: run.id, delay }] };
           }
           recordProbes(source, idleResults, results.map(r => r.tag));
           renderApplying(nodes);
@@ -1472,8 +1475,10 @@ async function runMeasurement(tag, onToast) {
     if (!summary || !current()) return;
     if (mode === "live") await refresh({ fresh: true });
     if (!current()) return;
-    const { alive, total } = summary;
-    if (!tag || !alive) {
+    const { alive, total, skipped } = summary;
+    if (skipped) {
+      onToast?.(tag ? t("proxies.testUnavailable") : t("proxies.testIncomplete", summary), "warn", 3600);
+    } else if (!tag || !alive) {
       onToast?.(tag ? t("proxies.testNoReply") : tn("proxies.metaAlive", alive, { total }),
         alive === total ? "success" : alive ? "warn" : "error", 2600);
     }

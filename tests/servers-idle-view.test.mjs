@@ -49,8 +49,9 @@ test("issue 6: disconnected source switch, measure one, measure all and select f
     if (cmd === "cancel_idle_measurement") return;
     if (cmd !== "measure_idle_servers") throw new Error("Unexpected command");
     const { outbounds } = args.spec;
+    if (answer === "reject-b" && outbounds.some(o => o.server === "b.invalid")) throw "probe_rejected";
     if (answer === null) await new Promise(resolve => { release = resolve; });
-    return { [outbounds[0].tag]: answer };
+    return { [outbounds[0].tag]: answer === "reject-b" ? 51 : answer };
   }
   globalThis.window = Object.assign(new EventTarget(), { innerHeight: 640, innerWidth: 950 });
   const store = await import("/lib/profile-store.js");
@@ -120,6 +121,13 @@ test("issue 6: disconnected source switch, measure one, measure all and select f
   assert.equal(all.disabled, false);
   assert.doesNotMatch(grid.innerHTML, />95<span/);
   assert.equal(toasts.length, 2);
+  assert.deepEqual(calls, [...Array(4).fill("measure_idle_servers"), "cancel_idle_measurement"]);
+
+  answer = "reject-b";
+  await all.click();
+  assert.deepEqual(toasts.at(-1), ["warn", "1 of 2 responded. Couldn't test 1."]);
+  assert.match(grid.innerHTML, />51<span/);
+  const commandCount = calls.length;
 
   strict = true;
   view.resetProxiesViewForSourceChange();
@@ -127,5 +135,5 @@ test("issue 6: disconnected source switch, measure one, measure all and select f
   assert.doesNotMatch(menu.innerHTML, /data-act="test"/);
   assert.equal(all.hidden, true);
   await all.click();
-  assert.deepEqual(calls, [...Array(4).fill("measure_idle_servers"), "cancel_idle_measurement"]);
+  assert.equal(calls.length, commandCount);
 });

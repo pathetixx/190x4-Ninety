@@ -207,6 +207,7 @@ export const fa = {
     toastSwitchErr: "تعویض نشد: {err}",
     testUnavailable: "اندازه‌گیری تأخیر ممکن نشد. دوباره تلاش کنید.",
     testNoReply: "سرور پاسخی نداد",
+    testIncomplete: "از {total} سرور، {alive} سرور پاسخ دادند. بررسی {skipped} سرور ممکن نبود.",
   },
 
   dpi: {
