@@ -2,6 +2,7 @@
 // Protocol parsers live in protocol-parsers.js; here — the builder + the storage facade.
 
 import { DEFAULT_OPTIONS } from "/lib/options.js";
+import { DEFAULT_PROBE_URL } from "/lib/probe-targets.js";
 import { t } from "/lib/i18n/index.js";
 import { uid } from "/lib/uid.js";
 import { hashRuntimeValue, stableNodeId } from "/lib/runtime-identity.js";
@@ -231,6 +232,25 @@ function xrayDownloadToSingbox(ds) {
   return Object.keys(d).length ? d : null;
 }
 
+// Xray gives explicit link parameters priority over their copies inside
+// extra. Some panels export empty placeholders for all three fields.
+function xhttpSettings(p) {
+  let extra = {};
+  if (p.extra) {
+    try {
+      const parsed = JSON.parse(p.extra);
+      if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) extra = parsed;
+    } catch { /* The link still carries usable base settings. */ }
+  }
+  const text = value => typeof value === "string" ? value : "";
+  return {
+    ...extra,
+    host: p.host_header || text(extra.host) || p.sni || "",
+    path: p.path || text(extra.path) || "/",
+    mode: p.mode || text(extra.mode) || "auto",
+  };
+}
+
 // Safe merge of the Xray extra into the fork's xhttp transport. We emit only
 // fields known to the fork (otherwise an unknown field brings down the WHOLE config).
 function mergeXhttpExtra(transport, ex) {
@@ -282,9 +302,6 @@ function buildTransport(p) {
       return { type: "quic" };
     case "xhttp": {
       const tr = { type: "xhttp" };
-      if (p.path) tr.path = p.path;
-      if (p.host_header) tr.host = p.host_header;
-      if (p.mode) tr.mode = p.mode;
       // extra={...} from the link carries xhttp sub-options (xPaddingBytes,
       // scMaxEachPostBytes, downloadSettings, noGRPCHeader, headers, xmux…).
       // Without them the download channel falls back to the default and the server breaks the handshake.
@@ -294,15 +311,7 @@ function buildTransport(p) {
       // So we merge only whitelisted keys and translate downloadSettings,
       // emitting strictly the fields known to the fork — otherwise one node brings down the whole config
       // (json: unknown field "address").
-      if (p.extra) {
-        try {
-          const ex = JSON.parse(p.extra);
-          if (ex && typeof ex === "object") mergeXhttpExtra(tr, ex);
-        } catch { /* a broken extra — ignore it, the base fields are enough */ }
-      }
-      // The core requires a non-empty mode, otherwise the whole config fails
-      // ("mode is not set" at load time). auto is a safe default.
-      if (!tr.mode) tr.mode = "auto";
+      mergeXhttpExtra(tr, xhttpSettings(p));
       return tr;
     }
     default:
@@ -1488,12 +1497,7 @@ function nodeToXrayStream(p) {
     if (p.seed) ss.kcpSettings.seed = p.seed;
     return ss;
   }
-  const xs = { host: p.host_header || p.sni || "", path: p.path || "/", mode: p.mode || "auto" };
-  if (p.extra) {
-    try { const ex = JSON.parse(p.extra); if (ex && typeof ex === "object") Object.assign(xs, ex); }
-    catch { /* a broken extra — the base fields are enough */ }
-  }
-  ss.xhttpSettings = xs;
+  ss.xhttpSettings = xhttpSettings(p);
   return ss;
 }
 
@@ -1843,7 +1847,7 @@ export function buildIdleProbe(nodes, opts, bridgePorts) {
   if (!nodes.length || opts.privacy?.strictTunnel || nodes.some(n => nodeConfigIssue(n))) {
     throw new Error("Cannot prepare latency check");
   }
-  const url = opts.urlTest?.connectionTestUrl || "https://www.gstatic.com/generate_204";
+  const url = opts.urlTest?.connectionTestUrl || DEFAULT_PROBE_URL;
   const { vlessOutbounds, nodeEndpoints, xrayConfig, sidecars } = buildNodeTransports(nodes, opts, {
     tagFor: node => node.clashTag, pinServerResolver: true, xray: true, bridgePorts, testUrl: url,
   });
@@ -1905,7 +1909,7 @@ export function buildConfig({
   // Connection test URL/interval from settings (keys connectionTestUrl/intervalSec,
   // Previously buildConfig read nonexistent url/interval and
   // the user's config was ignored.
-  const testUrl = opts.urlTest?.connectionTestUrl || "https://www.gstatic.com/generate_204";
+  const testUrl = opts.urlTest?.connectionTestUrl || DEFAULT_PROBE_URL;
   const intervalSec = Number(opts.urlTest?.intervalSec) > 0 ? Number(opts.urlTest.intervalSec) : 600;
   const testInterval = `${intervalSec}s`;
 

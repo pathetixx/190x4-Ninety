@@ -419,6 +419,44 @@ pub async fn clash_get_connections(
     Ok(Value::Array(out))
 }
 
+#[derive(Debug, serde::Serialize)]
+#[serde(rename_all = "lowercase")]
+enum ProbeFailure {
+    Timeout,
+    Connection,
+}
+
+#[derive(Debug, serde::Serialize)]
+pub struct ProbeSample {
+    delay: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    failure: Option<ProbeFailure>,
+}
+
+// These are local Clash API statuses. A 503 covers any failed exchange,
+// including a closed keep-alive connection. The target's HTTP status is private
+// to the core. Controller errors must not be attributed to a server.
+fn probe_sample(status: reqwest::StatusCode, delay: Option<u64>) -> Result<ProbeSample, String> {
+    let failure = match status {
+        reqwest::StatusCode::GATEWAY_TIMEOUT => ProbeFailure::Timeout,
+        reqwest::StatusCode::SERVICE_UNAVAILABLE => ProbeFailure::Connection,
+        reqwest::StatusCode::OK => {
+            if let Some(delay @ 1..=64_999) = delay {
+                return Ok(ProbeSample {
+                    delay,
+                    failure: None,
+                });
+            }
+            return Err("invalid delay".into());
+        }
+        _ => return Err("delay unavailable".into()),
+    };
+    Ok(ProbeSample {
+        delay: 0,
+        failure: Some(failure),
+    })
+}
+
 #[tauri::command]
 pub async fn clash_test_node(
     state: tauri::State<'_, crate::vpn::SingboxState>,
@@ -426,7 +464,7 @@ pub async fn clash_test_node(
     name: String,
     url: Option<String>,
     timeout_ms: Option<u32>,
-) -> Result<Value, String> {
+) -> Result<ProbeSample, String> {
     validate_clash_port(state, port)?;
     let c = client()?;
     let test_url = url.unwrap_or_else(|| "https://www.gstatic.com/generate_204".to_string());
@@ -441,7 +479,7 @@ pub(crate) async fn request_node_delay(
     test_url: &str,
     t: u32,
     secret: &str,
-) -> Result<Value, String> {
+) -> Result<ProbeSample, String> {
     let path = format!(
         "{}/proxies/{}/delay?url={}&timeout={}",
         base(port),
@@ -449,18 +487,26 @@ pub(crate) async fn request_node_delay(
         urlencoding::encode(test_url),
         t
     );
-    let r = c
+    let response = c
         .get(path)
         .bearer_auth(secret)
         .timeout(delay_request_timeout(t))
         .send()
-        .await
-        .map_err(|e| format!("request: {e}"))?;
-    let value = json_response("test_node", port, r).await?;
-    if !value.get("delay").is_some_and(Value::is_number) {
-        return Err(format!("test_node port={port}: delay missing"));
-    }
-    Ok(value)
+        .await;
+    let r = match response {
+        Ok(response) => response,
+        Err(error) if error.is_timeout() => {
+            return probe_sample(reqwest::StatusCode::GATEWAY_TIMEOUT, None);
+        }
+        Err(_) => return Err("delay unavailable".into()),
+    };
+    let status = r.status();
+    let delay = if status.is_success() {
+        json_response("test_node", port, r).await?["delay"].as_u64()
+    } else {
+        None
+    };
+    probe_sample(status, delay)
 }
 
 #[tauri::command]
@@ -587,6 +633,31 @@ pub async fn clash_close_proxy_connections(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn node_probe_preserves_failures_and_excludes_controller_errors() {
+        use reqwest::StatusCode;
+        use serde_json::json;
+
+        let sample = |status, delay| serde_json::to_value(probe_sample(status, delay).unwrap());
+        assert_eq!(
+            sample(StatusCode::OK, Some(41)).unwrap(),
+            json!({"delay":41})
+        );
+        assert_eq!(
+            sample(StatusCode::GATEWAY_TIMEOUT, None).unwrap(),
+            json!({"delay":0,"failure":"timeout"})
+        );
+        assert_eq!(
+            sample(StatusCode::SERVICE_UNAVAILABLE, None).unwrap(),
+            json!({"delay":0,"failure":"connection"})
+        );
+        assert!(probe_sample(StatusCode::UNAUTHORIZED, None).is_err());
+        assert!(probe_sample(StatusCode::NOT_FOUND, None).is_err());
+        for invalid in [None, Some(0), Some(65_535)] {
+            assert!(probe_sample(StatusCode::OK, invalid).is_err());
+        }
+    }
 
     #[test]
     fn process_name_uses_process_path_basename_and_preserves_unknown() {

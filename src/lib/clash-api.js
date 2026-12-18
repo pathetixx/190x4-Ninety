@@ -3,20 +3,19 @@
 import { perfObserver } from "/lib/performance-observer.js";
 import { createTelemetryCache } from "/lib/telemetry-cache.js";
 import { localizedInvoke } from "/lib/backend-errors.js";
+import { DEFAULT_PROBE_URL, fallbackProbeUrl } from "/lib/probe-targets.js";
 
 const invoke = localizedInvoke(window.__TAURI__?.core?.invoke)
   ?? (() => Promise.reject(new Error("Tauri invoke недоступен")));
 
 const DEFAULT_PORT = 9090;
-const DEFAULT_URL = "https://www.gstatic.com/generate_204";
 const PROXIES_TTL_MS = 1200;
 const CONNECTIONS_TTL_MS = 800;
 const TRAFFIC_TTL_MS = 800;
 
 let runtimeProvider = null;
-// The measurement target. The balancer in the core measures nodes with the URL from settings; manual and
-// background probes must hit the same place, otherwise the UI compares latencies to one
-// host with the core's decision made based on latencies to another.
+// Start with the same target as the balancer. A manual measurement on
+// another target is marked in the Servers view.
 let probeUrlProvider = null;
 let selectionRevision = 0;
 let selectionQueue = Promise.resolve();
@@ -44,7 +43,7 @@ function probeUrl(explicit) {
     const url = probeUrlProvider?.();
     if (typeof url === "string" && url) return url;
   } catch { /* settings unavailable — fall back to the built-in address */ }
-  return DEFAULT_URL;
+  return DEFAULT_PROBE_URL;
 }
 
 export function configureClashRuntime(provider) {
@@ -183,9 +182,19 @@ export async function snapshotNetworkTcp() {
 }
 
 export async function testNode(name, { port, url, timeoutMs = 5000, token } = {}) {
-  const value = await call("testNode", "clash_test_node", { port, name, url: probeUrl(url), timeoutMs }, { token });
-  invalidateClashTelemetry("proxies");
-  return value;
+  const captured = captureRuntime(token);
+  const primary = probeUrl(url);
+  const probe = target => call("testNode", "clash_test_node",
+    { port, name, url: target, timeoutMs }, { token: captured });
+  try {
+    const value = await probe(primary);
+    // Explicit targets belong to the caller. The Servers view schedules
+    // its own lower-concurrency retry and records just the final sample.
+    if (url || !value?.failure) return value;
+    return await probe(fallbackProbeUrl(primary));
+  } finally {
+    invalidateClashTelemetry("proxies");
+  }
 }
 
 export async function testGroup(group, { port, url, timeoutMs = 5000, token } = {}) {

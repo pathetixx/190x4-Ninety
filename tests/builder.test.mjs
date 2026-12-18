@@ -3,6 +3,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
   buildConfig,
+  buildIdleProbe,
   bridgeNeeds,
   ENGINE_PROCESS_NAMES,
   nodeTag,
@@ -316,6 +317,41 @@ test("two-core: xhttp-нода уходит в xray, в sing-box — socks-мо�
   const bridge = config.outbounds.find((o) => o.tag === "proxy");
   assert.equal(bridge.type, "socks");
   assert.equal(bridge.server_port, 31100);
+});
+
+test("issue 6: XHTTP link fields win over empty and conflicting extra fields in both engines", () => {
+  for (const override of ["", "wrong"]) {
+    const extra = JSON.stringify({
+      host: override, path: override, mode: override, xPaddingBytes: "100-200",
+      downloadSettings: { address: "download.example", xhttpSettings: { path: "/download" } },
+    });
+    const profile = parseVless("vless://uuid@srv.example.com:443?security=tls&type=xhttp"
+      + "&host=up.example&path=%2Fupload&mode=packet-up&extra=" + encodeURIComponent(extra));
+    const opts = { source: { kind: "single", profile }, mode: "proxy", options: DEFAULT_OPTIONS };
+    const native = buildConfig(opts).config.outbounds.find(o => o.tag === "proxy").transport;
+    const live = buildConfig({ ...opts, xray: true }).xray.outbounds[0].streamSettings.xhttpSettings;
+    const idle = buildIdleProbe([{ ...profile, clashTag: "proxy" }], DEFAULT_OPTIONS,
+      { xray: 32000 }).xray.outbounds[0].streamSettings.xhttpSettings;
+    assert.deepEqual(idle, live);
+    for (const transport of [live, native]) {
+      assert.equal(transport.host, "up.example");
+      assert.equal(transport.path, "/upload");
+      assert.equal(transport.mode, "packet-up");
+      assert.equal(transport.xPaddingBytes, "100-200");
+    }
+    assert.equal(live.downloadSettings.xhttpSettings.path, "/download");
+    assert.equal(native.downloadSettings.path, "/download");
+  }
+});
+
+test("XHTTP accepts extra-only fields and keeps defaults on malformed extra", () => {
+  const settings = extra => buildIdleProbe([vlessNode({ type: "xhttp", extra, clashTag: "proxy" })],
+    DEFAULT_OPTIONS, { xray: 32000 }).xray.outbounds[0].streamSettings.xhttpSettings;
+  const fields = { host: "up.example", path: "/upload", mode: "packet-up" };
+  assert.deepEqual(settings(JSON.stringify(fields)), fields);
+  for (const invalid of ["{", "[]", "null"]) {
+    assert.deepEqual(settings(invalid), { host: "s.example.com", path: "/", mode: "auto" });
+  }
 });
 
 test("bridgePorts: план портов подменяет дефолтные базы", () => {

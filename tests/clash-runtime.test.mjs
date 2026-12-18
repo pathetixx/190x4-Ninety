@@ -4,10 +4,12 @@ import assert from "node:assert/strict";
 let releaseX;
 let selected = "auto";
 let closeResult = () => 3;
+let probe;
 const calls = [];
 globalThis.window = {
   __TAURI__: { core: { invoke: async (cmd, args) => {
     calls.push([cmd, args]);
+    if (cmd === "clash_test_node") return probe(args);
     if (cmd === "clash_select_proxy") {
       if (args.name === "X") await new Promise(r => { releaseX = r; });
       selected = args.name;
@@ -19,7 +21,7 @@ globalThis.window = {
   } } },
 };
 
-const { configureClashRuntime, getProxies, selectProxy } = await import("/lib/clash-api.js");
+const { configureClashRuntime, configureProbeUrl, getProxies, selectProxy, testNode } = await import("/lib/clash-api.js");
 const token = Object.freeze({ clashPort: 9191, processGeneration: 7 });
 let current = token;
 configureClashRuntime({ capture: () => current, assertCurrent: t => assert.equal(t, current) });
@@ -27,6 +29,24 @@ configureClashRuntime({ capture: () => current, assertCurrent: t => assert.equal
 test("custom Clash port применяется ко всем вызовам", async () => {
   await getProxies();
   assert.equal(calls.at(-1)[1].port, 9191);
+});
+
+test("automatic checks use one alternate provider while an explicit target stays fixed", async t => {
+  const primary = "https://www.gstatic.com/generate_204";
+  const backup = "https://cp.cloudflare.com/generate_204";
+  const seen = [];
+  probe = ({ port, name, url }) => {
+    assert.equal(port, token.clashPort);
+    assert.equal(name, "proxy");
+    seen.push(url);
+    return url === backup ? { delay: 35 } : { delay: 0, failure: "connection" };
+  };
+  configureProbeUrl(() => primary);
+  t.after(() => configureProbeUrl(null));
+  assert.equal((await testNode("proxy")).delay, 35);
+  assert.equal((await testNode("proxy", { url: primary })).delay, 0);
+  assert.equal((await testNode("proxy", { url: backup })).delay, 35);
+  assert.deepEqual(seen, [primary, backup, primary, backup]);
 });
 
 test("X → Y сериализуется latest-wins и подтверждает selector.now", async () => {

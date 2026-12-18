@@ -46,12 +46,18 @@ test("issue 6: disconnected source switch, measure one, measure all and select f
   const meta = elements["proxies-meta"];
   let strict = false, release;
   let answer = 42;
+  let liveSession = null, liveSnapshot;
   async function invoke(cmd, args) {
     calls.push(cmd);
     if (cmd === "cancel_idle_measurement") return;
+    if (cmd === "clash_get_proxies") return liveSnapshot;
+    if (cmd === "clash_test_node") return answer(args.name, args.url);
     if (cmd !== "measure_idle_servers") throw new Error("Unexpected command");
     progress.push(meta.textContent);
     const { outbounds } = args.spec;
+    if (typeof answer === "function") {
+      return Object.fromEntries(outbounds.map(o => [o.tag, answer(o.tag, args.spec.url)]));
+    }
     if (answer === "reject-b" && outbounds.some(o => o.server === "b.invalid")) throw "probe_rejected";
     if (answer === null) await new Promise(resolve => { release = resolve; });
     return Object.fromEntries(outbounds.map(o => [
@@ -74,7 +80,8 @@ test("issue 6: disconnected source switch, measure one, measure all and select f
   globalThis.window.addEventListener("ninety:node-changed", () => { liveEvents++; });
   view.mountProxiesView({
     onToast: (text, kind) => toasts.push([kind, text]),
-    getConnection: () => ({ state: "idle", desired: "idle", idleReady: true, session: null, strict }),
+    getConnection: () => liveSession ? { state: "connected", session: liveSession, strict }
+      : { state: "idle", desired: "idle", idleReady: true, session: null, strict },
     isStrictPrivacy: () => strict, invoke,
   });
   t.after(view.onProxiesViewLeave);
@@ -151,6 +158,45 @@ test("issue 6: disconnected source switch, measure one, measure all and select f
   assert.doesNotMatch(grid.innerHTML, /data-no-reply/);
   assert.deepEqual(getProbeHistory(getActiveSource(), second), [0, 0]);
   assert.match(grid.innerHTML, />51<span/);
+
+  const primary = "https://www.gstatic.com/generate_204";
+  answer = (key, url) => key === tag && url !== primary ? { delay: 37 }
+    : { delay: 0, failure: key === second ? "timeout" : "connection" };
+  await all.click();
+  assert.equal(meta.textContent, "1 of 2 responding · via backup URL — 1 · timed out — 1");
+  assert.match(grid.innerHTML, /data-fallback/);
+  assert.match(grid.innerHTML, /The check timed out/);
+  assert.deepEqual(getProbeHistory(getActiveSource(), second), [0, 0, 0]);
+  await open(tag);
+  await choose("test");
+  assert.match(toasts.at(-1)[1], /backup URL/);
+  answer = () => ({ delay: 0, failure: "connection" });
+  await open(tag);
+  await choose("test");
+  assert.match(grid.innerHTML, /verify the connection/);
+  assert.doesNotMatch(grid.innerHTML, /data-fallback/);
+  assert.match(toasts.at(-1)[1], /verify the connection/);
+  assert.equal(meta.textContent, "0 of 2 responding · timed out — 1 · connection errors — 1");
+
+  liveSession = { processGeneration: 7 };
+  liveSnapshot = { proxies: {
+    proxy: { type: "Selector", all: ["auto", tag, second], now: tag },
+    auto: { type: "Balancer", now: tag },
+    [tag]: { type: "Socks", history: [{ time: "new", delay: 48 }] },
+    [second]: { type: "Socks", history: [] },
+  } };
+  answer = (key, url) => key === tag && url !== primary ? { delay: 48 } : { delay: 0, failure: "timeout" };
+  await all.click();
+  assert.match(meta.innerHTML, /via backup URL — 1 · timed out — 1/);
+  assert.match(grid.innerHTML, /data-fallback/);
+  assert.match(grid.innerHTML, /The check timed out/);
+  assert.equal(liveSnapshot.proxies[tag].issue, undefined);
+  // An automatic measurement with the same latency is still a new sample.
+  liveSnapshot.proxies[tag].history = [{ time: "next", delay: 48 }];
+  await open(second);
+  await choose("test");
+  assert.doesNotMatch(grid.innerHTML, /data-fallback/);
+  liveSession = null;
   const commandCount = calls.length;
 
   strict = true;

@@ -98,6 +98,27 @@ test("legacy regression false is migrated, while a versioned opt-out remains fal
   assert.equal(saved.route.processLookup, false);
 });
 
+test("v3 migrates only the old test URL and preserves v2 process lookup preferences", async () => {
+  const key = "ninety.options.v1";
+  const old = "http://cp.cloudflare.com/generate_204";
+  const primary = "https://www.gstatic.com/generate_204";
+  const custom = "https://probe.example/check";
+  const options = await import("../src/lib/options.js?options-cache-probes");
+  assert.equal(options.DEFAULT_OPTIONS.urlTest.connectionTestUrl, primary);
+  for (const [url, expected] of [[old, primary], [custom, custom]]) {
+    globalThis.localStorage = storage({
+      [key]: JSON.stringify({ schemaVersion: 2, urlTest: { connectionTestUrl: url }, route: { processLookup: false } }),
+    });
+    const migrated = options.loadOptions();
+    assert.equal(migrated.urlTest.connectionTestUrl, expected);
+    assert.equal(migrated.route.processLookup, false);
+    assert.deepEqual(JSON.parse(localStorage.getItem(key)), migrated);
+  }
+  options.updateOption("urlTest.connectionTestUrl", old);
+  options.invalidateOptionsCache();
+  assert.equal(options.loadOptions().urlTest.connectionTestUrl, old);
+});
+
 test("updateOption does not freeze caller-owned structures", async () => {
   globalThis.localStorage = storage({ "ninety.options.v1.logWarnMigrated": "1" });
   globalThis.window = { addEventListener() {}, dispatchEvent() {} };

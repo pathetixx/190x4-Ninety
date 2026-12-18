@@ -44,6 +44,9 @@ let lastClashSnapshot = null;
 // Results from a short-lived core can inform sorting and recommendations,
 // never the active connection, selector or home screen's live indicator.
 let idleResults = { proxies: {} };
+// Manual diagnostics belong to one runtime and one measurement. Never
+// annotate the shared telemetry cache or a later automatic measurement.
+let liveIssues = null;
 let measurement = null;
 let getConnection = () => null;
 let invoke;
@@ -380,8 +383,9 @@ function isStaleDelay(clashData, tag) {
 }
 
 function currentDelay(clashData, tag, source = renderSource) {
-  if (clashData?.proxies?.[tag]?.skipped) return 0;
-  const live = lastDelay(clashData?.proxies?.[tag]);
+  const entry = clashData?.proxies?.[tag];
+  if (entry?.skipped || entry?.issue === "timeout" || entry?.issue === "connection") return 0;
+  const live = lastDelay(entry);
   if (live > 0 && live < 65000) return live;
   // We take the last RECORDED point, including a zero one: falling back to the last
   // successful measurement left a dead server with an old green number, counted
@@ -391,9 +395,20 @@ function currentDelay(clashData, tag, source = renderSource) {
   return lastOwn > 0 && lastOwn < 65000 ? lastOwn : 0;
 }
 
-function pingHtml(delay, grade, stale = false) {
+function probeLabel(issue) {
+  if (issue === "timeout") return t("proxies.testTimeout");
+  if (issue === "connection") return t("proxies.testConnection");
+  if (issue === "fallback") return t("proxies.testFallback");
+  return t("proxies.testNoReply");
+}
+
+function pingHtml(delay, grade, stale = false, issue) {
   if (delay > 0 && delay < 65000) {
-    const attrs = stale ? ` data-stale="true" title="${escapeAttr(t("proxies.staleHint"))}"` : "";
+    let attrs = stale ? ` data-stale="true" title="${escapeAttr(t("proxies.staleHint"))}"` : "";
+    if (!stale && issue === "fallback") {
+      const label = escapeAttr(probeLabel(issue));
+      attrs = ` data-fallback title="${label}" aria-label="${delay} ${t("proxies.pingUnit")}. ${label}"`;
+    }
     return `<div class="n-ping" data-grade="${grade}"${attrs}>${delay}<span class="n-unit">${t("proxies.pingUnit")}</span></div>`;
   }
   return `<div class="n-ping" data-grade="dead">—</div>`;
@@ -402,19 +417,19 @@ function pingHtml(delay, grade, stale = false) {
 function rowPingHtml(data, tag, pending) {
   if (pending) return `<span class="n-dash">···</span>`;
   const entry = data?.proxies?.[tag];
-  if (entry?.skipped || (entry?.history?.length && !coreDelay(data, tag))) {
-    const label = escapeAttr(entry.skipped ? t("proxies.groupSkipped") : t("proxies.testNoReply"));
+  if (entry?.skipped || ((entry?.issue || entry?.history?.length) && !coreDelay(data, tag))) {
+    const label = escapeAttr(entry.skipped ? t("proxies.groupSkipped") : probeLabel(entry.issue));
     return `<span class="n-ping" data-grade="dead" ${entry.skipped ? "data-skipped" : "data-no-reply"}
       role="img" title="${label}" aria-label="${label}">${entry.skipped ? "!" : "—"}</span>`;
   }
   const delay = currentDelay(data, tag);
-  return pingHtml(delay, gradeDelay(delay), isStaleDelay(data, tag));
+  return pingHtml(delay, gradeDelay(delay), isStaleDelay(data, tag), entry?.issue);
 }
 
 function rowFingerprint(data, tag) {
   const entry = data?.proxies?.[tag];
   return [currentDelay(data, tag), historyOf(data, tag).length, measurement?.pending.has(tag),
-    isStaleDelay(data, tag), entry?.skipped, !!entry?.history?.length].join("|");
+    isStaleDelay(data, tag), entry?.skipped, entry?.issue, !!entry?.history?.length].join("|");
 }
 
 function starHtml(tag, on) {
@@ -477,16 +492,23 @@ function progressText() {
   return `${t("proxies.metaRetrying", sweep)} · ${tn("proxies.metaAlive", sweep.alive, sweep)}`;
 }
 
-function idleSummary(nodes, data, alive) {
-  const status = t("proxies.metaIdle", { srv: tn("prof.srvN", nodes.length) });
-  let unanswered = 0, skipped = 0;
+function probeSummary(nodes, data, alive, idle = false) {
+  let unanswered = 0, skipped = 0, timeout = 0, connection = 0, fallback = 0;
   for (const { clashTag } of nodes) {
-    const entry = data.proxies[clashTag];
+    const entry = data?.proxies?.[clashTag];
     if (entry?.skipped) skipped++;
-    else if (entry && !coreDelay(data, clashTag)) unanswered++;
+    else if (entry?.issue === "timeout") timeout++;
+    else if (entry?.issue === "connection") connection++;
+    else if (entry?.issue === "fallback") fallback++;
+    else if (idle && entry && !coreDelay(data, clashTag)) unanswered++;
   }
-  if (!alive && !unanswered && !skipped) return status;
+  if (idle && !alive && !unanswered && !skipped && !timeout && !connection) {
+    return t("proxies.metaIdle", { srv: tn("prof.srvN", nodes.length) });
+  }
   const parts = [tn("proxies.metaAlive", alive, { total: nodes.length })];
+  if (fallback) parts.push(t("proxies.metaFallback", { count: fallback }));
+  if (timeout) parts.push(t("proxies.metaTimeout", { count: timeout }));
+  if (connection) parts.push(t("proxies.metaConnection", { count: connection }));
   if (unanswered) parts.push(t("proxies.metaNoReply", { count: unanswered }));
   if (skipped) parts.push(t("proxies.metaSkipped", { count: skipped }));
   return parts.join(" · ");
@@ -782,7 +804,8 @@ function renderTable(nodes, selectorTag, effectiveTag, clashData, { strict = fal
 
   const dataParts = [sweep ? `${sweep.done}/${sweep.total}/${sweep.alive}/${sweep.retryTotal || 0}` : ""];
   for (const n of pool) {
-    dataParts.push(`${lastDelay(clashData?.proxies?.[n.clashTag])}|${historyOf(clashData, n.clashTag).length}`);
+    const entry = clashData?.proxies?.[n.clashTag];
+    dataParts.push(`${lastDelay(entry)}|${historyOf(clashData, n.clashTag).length}|${entry?.issue || ""}`);
   }
   const dataSignature = dataParts.join(SEP);
   if (signature === lastSignature && dataSignature === lastDataSignature) return;
@@ -801,20 +824,20 @@ function renderTable(nodes, selectorTag, effectiveTag, clashData, { strict = fal
     } else if (terms.length) {
       metaEl.textContent = tn("proxies.metaFound", pool.length, { total: nodes.length });
       if (idle && Object.keys(clashData.proxies).length) {
-        metaEl.textContent += ` · ${idleSummary(nodes, clashData, alive)}`;
+        metaEl.textContent += ` · ${probeSummary(nodes, clashData, alive, true)}`;
       } else if (!idle && clashData) {
-        metaEl.textContent += ` · ${tn("proxies.metaAlive", alive, { total: nodes.length })}`;
+        metaEl.textContent += ` · ${probeSummary(nodes, clashData, alive)}`;
       }
     } else if (strict) {
       metaEl.textContent = t("proxies.meta", { srv: tn("prof.srvN", nodes.length), alive: "—", mode: t("proxies.strictPinned") });
     } else if (idle) {
-      metaEl.textContent = idleSummary(nodes, clashData, alive);
+      metaEl.textContent = probeSummary(nodes, clashData, alive, true);
     } else {
       const liveNode = nodes.find(n => n.clashTag === liveTag);
       const pin = selectorTag === "auto"
         ? (liveNode ? t("proxies.pinAuto", { name: fullName(liveNode) }) : t("proxies.auto"))
         : t("proxies.pinNode", { name: selectorTag ? fullName(nodes.find(n => n.clashTag === selectorTag)) || "—" : "—" });
-      metaEl.innerHTML = metaLineHtml(pin, tn("proxies.metaAlive", alive, { total: nodes.length }));
+      metaEl.innerHTML = metaLineHtml(pin, probeSummary(nodes, clashData, alive));
     }
   }
 
@@ -981,6 +1004,24 @@ function renderStrict(nodes = nodesFromSource()) {
   render(nodes, selectedTag, selectedTag, null, { strict: true });
 }
 
+function withLiveIssues(data) {
+  const notes = liveIssues;
+  const connection = getConnection();
+  if (!notes || notes.session !== connection?.session || notes.epoch !== connection.epoch) return data;
+  const proxies = { ...data.proxies };
+  for (const [tag, note] of notes.byTag) {
+    const entry = proxies[tag];
+    const stamp = entry?.history?.at(-1)?.time ?? null;
+    if (!entry || lastDelay(entry) !== note.delay || (note.stamp !== undefined && note.stamp !== stamp)) {
+      notes.byTag.delete(tag);
+      continue;
+    }
+    note.stamp = stamp;
+    proxies[tag] = { ...entry, issue: note.issue };
+  }
+  return { ...data, proxies };
+}
+
 async function refresh({ retry = false, fresh = false } = {}) {
   if (strictPrivacyEnabled()) {
     renderStrict();
@@ -995,17 +1036,18 @@ async function refresh({ retry = false, fresh = false } = {}) {
     renderApplying(nodes);
     return;
   }
-  const data = await readMatchingSnapshot(nodes, {
+  const snapshot = await readMatchingSnapshot(nodes, {
     attempts: retry ? SOURCE_READY_RETRIES : 1,
     fresh,
   });
   if (generation !== sourceGeneration) return;
-  if (!data) {
+  if (!snapshot) {
     lastClashSnapshot = null;
     lastEffectiveTag = null;
     renderApplying(nodes);
     return;
   }
+  const data = withLiveIssues(snapshot);
   lastClashSnapshot = data;
   const tags = nodes.map(n => n.clashTag);
   pruneProbeHistory(getActiveSource(), tags);
@@ -1142,6 +1184,7 @@ export function resetProxiesViewForSourceChange() {
   sourceGeneration++;
   cancelServerMeasurement();
   idleResults = { proxies: {} };
+  liveIssues = null;
   lastClashSnapshot = null;
   optimisticActiveTag = null;
   optimisticUntilTs = 0;
@@ -1451,7 +1494,7 @@ async function runMeasurement(tag, onToast) {
   const selected = nodes.filter(node => !tag || node.clashTag === tag)
     .sort((a, b) => (currentDelay(data, a.clashTag, source) || 1e9) - (currentDelay(data, b.clashTag, source) || 1e9));
   if (!selected.length) return;
-  const run = { id: uid(), mode, pending: new Set(selected.map(n => n.clashTag)) };
+  const run = { id: uid(), mode, pending: new Set(selected.map(n => n.clashTag)), issues: new Map() };
   const current = () => {
     if (measurement !== run || strictPrivacyEnabled()) return false;
     const now = getConnection();
@@ -1485,17 +1528,20 @@ async function runMeasurement(tag, onToast) {
     }
     let last = 0;
     const summary = await measureServers({
-      nodes: selected, connection, id: run.id, timeoutMs: tag ? 5000 : 4000, retryUnanswered: !tag,
-      options: mode === "idle" ? loadOptions() : null, invoke, testNode, current,
+      nodes: selected, connection, id: run.id, timeoutMs: tag ? 5000 : 4000, retryUnanswered: true,
+      options: loadOptions(), invoke, testNode, current,
       onResults(results, progress) {
-        for (const result of results) run.pending.delete(result.tag);
+        for (const result of results) {
+          run.pending.delete(result.tag);
+          if (result.issue) run.issues.set(result.tag, result);
+        }
         if (!tag) sweep = progress;
         if (mode === "idle") {
-          for (const { tag: key, delay } of results) {
+          for (const { tag: key, delay, issue } of results) {
             // A rejected config was never measured. Keep its previous point
             // archived rather than adding a timeout to the server's history.
             if (delay === null) idleResults.proxies[key] = { skipped: true };
-            else idleResults.proxies[key] = { history: [{ time: run.id, delay }] };
+            else idleResults.proxies[key] = { history: [{ time: run.id, delay }], issue };
           }
           recordProbes(source, idleResults, results.map(r => r.tag));
           renderApplying(nodes);
@@ -1511,13 +1557,21 @@ async function runMeasurement(tag, onToast) {
       },
     });
     if (!summary || !current()) return;
-    if (mode === "live") await refresh({ fresh: true });
+    if (mode === "live") {
+      if (!tag || liveIssues?.session !== connection.session || liveIssues.epoch !== connection.epoch) {
+        liveIssues = { session: connection.session, epoch: connection.epoch, byTag: run.issues };
+      } else {
+        liveIssues.byTag.delete(tag);
+        if (run.issues.has(tag)) liveIssues.byTag.set(tag, run.issues.get(tag));
+      }
+      await refresh({ fresh: true });
+    }
     if (!current()) return;
     const { alive, total, skipped } = summary;
     if (skipped) {
       onToast?.(tag ? t("proxies.testUnavailable") : t("proxies.testIncomplete", summary), "warn", 3600);
-    } else if (!tag || !alive) {
-      onToast?.(tag ? t("proxies.testNoReply") : tn("proxies.metaAlive", alive, { total }),
+    } else if (!tag || !alive || run.issues.has(tag)) {
+      onToast?.(tag ? probeLabel(run.issues.get(tag)?.issue) : tn("proxies.metaAlive", alive, { total }),
         alive === total ? "success" : alive ? "warn" : "error", 2600);
     }
   } catch {

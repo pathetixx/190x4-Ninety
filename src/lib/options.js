@@ -2,12 +2,14 @@
 // All user settings in one object, saved to localStorage.
 
 import { perfObserver } from "/lib/performance-observer.js";
+import { DEFAULT_PROBE_URL } from "/lib/probe-targets.js";
 import { STARTUP_CONNECT_MODES } from "/lib/startup-runtime-policy.js";
 
 const OPTIONS_KEY = "ninety.options.v1";
 // Flag of the one-time log.level info→warn migration (see loadOptions).
 const LOG_WARN_MIGRATED_KEY = OPTIONS_KEY + ".logWarnMigrated";
-export const OPTIONS_SCHEMA_VERSION = 2;
+export const OPTIONS_SCHEMA_VERSION = 3;
+const OLD_PROBE_URL = "http://cp.cloudflare.com/generate_204";
 
 export const REGIONS = ["other", "ru", "cn", "ir", "tr", "by"];
 export const IPV6_MODES = ["disable", "enable", "prefer", "only"];
@@ -61,7 +63,7 @@ export const DEFAULT_OPTIONS = {
   // Default warn, not info: info writes the domain history to singbox.log.
   log: { level: "warn", disabled: false },
   urlTest: {
-    connectionTestUrl: "http://cp.cloudflare.com/generate_204",
+    connectionTestUrl: DEFAULT_PROBE_URL,
     intervalSec: 600,
   },
   dns: {
@@ -273,7 +275,12 @@ export function normalizeOptions(input) {
   for (const path of BOOLEAN_PATHS) {
     if (typeof valueAt(out, path) !== "boolean") setAt(out, path, valueAt(DEFAULT_OPTIONS, path));
   }
-  if (!isHttpUrl(out.urlTest.connectionTestUrl)) out.urlTest.connectionTestUrl = DEFAULT_OPTIONS.urlTest.connectionTestUrl;
+  // An exact match from pre-v3 settings is the only evidence of the old default.
+  // A user can still explicitly choose that address after migration.
+  if (!isHttpUrl(out.urlTest.connectionTestUrl)
+      || (Number(source.schemaVersion ?? 0) < 3 && out.urlTest.connectionTestUrl === OLD_PROBE_URL)) {
+    out.urlTest.connectionTestUrl = DEFAULT_PROBE_URL;
+  }
   out.quality.endpoints = Array.isArray(out.quality.endpoints)
     ? out.quality.endpoints.filter((url) => typeof url === "string" && isQualityEndpoint(url)).slice(0, 4)
     : [];
@@ -377,11 +384,9 @@ function loadNormalizedSnapshot() {
   const isLegacySchema = !Number.isInteger(rawSchemaVersion)
     || rawSchemaVersion < OPTIONS_SCHEMA_VERSION;
   const opts = normalizeOptions(parsed);
-  // v0.2.47+ storage was written after the process-lookup default regressed to
-  // false. Without a marker that value is indistinguishable from an opt-out,
-  // so migrate only unversioned/older snapshots once and mark the result. A
-  // false value written with the current schema is an intentional opt-out.
-  if (isLegacySchema && parsed?.route?.processLookup === false) {
+  // Only pre-v2 snapshots can contain the regressed process-lookup default.
+  // A false value saved by schema 2 or later is an intentional opt-out.
+  if ((!Number.isInteger(rawSchemaVersion) || rawSchemaVersion < 2) && parsed?.route?.processLookup === false) {
     opts.route.processLookup = true;
   }
   let migrated = isLegacySchema;

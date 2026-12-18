@@ -21,7 +21,7 @@ const INVALID: &str = "invalid_probe";
 const REJECTED: &str = "probe_rejected";
 const FAILED: &str = "probe_failed";
 const BUSY: &str = "probe_unavailable";
-type Delays = HashMap<String, u64>;
+type Delays = HashMap<String, crate::clash::ProbeSample>;
 
 #[derive(Default)]
 pub(super) struct ProbeLane {
@@ -377,19 +377,16 @@ async fn run_batch(
     let probe = |tag: String| {
         let (client, secret, url) = (&client, &secret, &spec.url);
         async move {
-            let delay =
-                crate::clash::request_node_delay(client, port, &tag, url, timeout_ms, secret)
-                    .await
-                    .ok()
-                    .and_then(|r| r["delay"].as_u64())
-                    .filter(|&n| n < 65000)
-                    .unwrap_or_default();
-            (tag, delay)
+            crate::clash::request_node_delay(client, port, &tag, url, timeout_ms, secret)
+                .await
+                .ok()
+                .map(|sample| (tag, sample))
         }
     };
     Ok(stream::iter(tags)
         .map(probe)
         .buffer_unordered(MAX_NODES)
+        .filter_map(std::future::ready)
         .collect()
         .await)
 }
