@@ -24,6 +24,11 @@
 .screen__sub-pin { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: pre; }
 .screen__sub-rest { flex: none; max-width: 100%; white-space: pre-wrap; }
 .nt-row .n-ping[data-skipped] { color: var(--warn); }
+.nt-row .n-ping[data-fallback]::after {
+  content: "*";
+  color: var(--text-mid);
+  font-size: .8em;
+}
 
 /* ── recommendations ── */
 .rec { margin-bottom: 18px; }

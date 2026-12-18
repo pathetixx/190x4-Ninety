@@ -1424,7 +1424,10 @@ const qualityEngine = createQualityEngine({
       if (!candidates.length) return false;
       let measured = false;
       await Promise.all(candidates.map(async (tag) => {
-        try { await testNode(tag, { timeoutMs: 4000, token }); measured = true; } catch {}
+        try {
+          const sample = await testNode(tag, { timeoutMs: 4000, token });
+          if (sample?.delay > 0) measured = true;
+        } catch {}
       }));
       return measured && runtimeIdentity.isCurrent(token);
     },

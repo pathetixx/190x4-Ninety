@@ -81,10 +81,13 @@ export function initWarpRescan({ getState, scheduleAutoReconnect, runtime }) {
     try {
       let curDelay = 0;
       try {
-        const r = await testNode("warp", { timeoutMs: 4000, url: "http://cp.cloudflare.com/generate_204" });
+        const r = await testNode("warp", { timeoutMs: 4000, token });
         if (runtime && !runtime.isCurrent(token)) return;
         curDelay = r?.delay || 0;
-      } catch { curDelay = 0; }
+      } catch (error) {
+        if (error?.code === "STALE_RUNTIME" || error?.code === "CLASH_API_ERROR") return;
+        curDelay = 0;
+      }
       // 0 = timeout or not reachable, above the threshold — rotate.
       if (curDelay > 0 && curDelay <= threshold) return;
       toast(t("warpToast.searching", { delay: curDelay || "—" }), "info", 2200);

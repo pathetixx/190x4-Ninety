@@ -1,4 +1,5 @@
 import { bridgeNeeds, buildIdleProbe } from "/lib/singbox.js";
+import { DEFAULT_PROBE_URL, fallbackProbeUrl } from "/lib/probe-targets.js";
 
 // An absent or failed live snapshot is never permission to start a direct probe.
 export function measurementMode(connection) {
@@ -90,27 +91,38 @@ export async function measureServers(request) {
   if (!mode || !current()) return null;
   const unique = [...new Map(nodes.map(node => [node.clashTag, node])).values()];
   const unanswered = [];
+  const firstFailure = new Map();
+  const primary = request.options?.urlTest?.connectionTestUrl || DEFAULT_PROBE_URL;
   let alive = 0, skipped = 0;
 
   async function pass(list, limit, retry) {
+    // Reuse the smaller second pass for the alternate target. Each sample
+    // still goes through the same outbound, with at most two attempts.
+    const url = retry ? fallbackProbeUrl(primary) : primary;
     let done = 0;
     function publish(batch, delays) {
       if (!current()) return;
       const results = [];
       for (const node of batch) {
         const tag = node.clashTag;
-        const raw = delays?.[tag];
-        // A failed retry cannot undo the initial, completed attempt.
+        const sample = delays?.[tag];
+        const raw = typeof sample === "number" ? sample : sample?.delay;
         const delay = raw == null && !retry ? null : delayOf(raw);
+        const failure = sample?.failure === "timeout" || sample?.failure === "connection"
+          ? sample.failure : undefined;
         done++;
         if (!retry && retryUnanswered && delay === 0) {
           // Keep the row pending. Only the final sample goes into history.
           unanswered.push(node);
+          firstFailure.set(tag, failure);
           continue;
         }
         if (delay === null) skipped++;
         if (delay) alive++;
-        results.push({ tag, delay });
+        // A rejected retry cannot erase a completed probe. A successful
+        // fallback measures a different URL and must be identified as such.
+        const issue = retry && delay ? "fallback" : failure || firstFailure.get(tag);
+        results.push(issue ? { tag, delay, issue } : { tag, delay });
       }
       const progress = { done, alive, total: unique.length };
       if (retry) progress.retryTotal = list.length;
@@ -118,9 +130,10 @@ export async function measureServers(request) {
     }
     if (retry) publish([], null);
     if (mode === "idle") {
+      const options = { ...request.options, urlTest: { ...request.options.urlTest, connectionTestUrl: url } };
       for (const batch of idleBatches(list, limit, retry ? 2 : MAX_BRIDGES)) {
         if (!current()) return;
-        await checkIdleBatch(batch, request, publish);
+        await checkIdleBatch(batch, { ...request, options }, publish);
       }
       return;
     }
@@ -128,14 +141,15 @@ export async function measureServers(request) {
     async function worker() {
       while (current() && next < list.length) {
         const node = list[next++];
-        let delay = 0;
+        let sample;
         try {
-          const result = await testNode(node.clashTag, { timeoutMs, token: connection.session });
-          delay = result?.delay;
+          sample = await testNode(node.clashTag, { url, timeoutMs, token: connection.session });
         } catch (error) {
           if (error?.code === "STALE_RUNTIME") throw error;
+          // A controller failure did not produce a measurement.
+          if (error?.code !== "CLASH_API_ERROR") sample = 0;
         }
-        publish([node], { [node.clashTag]: delay });
+        publish([node], { [node.clashTag]: sample });
       }
     }
     await Promise.all(Array.from({ length: Math.min(limit, list.length) }, worker));

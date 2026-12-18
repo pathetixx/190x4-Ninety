@@ -150,7 +150,80 @@ test("a second pass retries only timeouts, in smaller batches, with one final sa
   assert.deepEqual(samples.filter(s => s.delay === null), [{ tag: "node-23", delay: null }]);
 });
 
-test("manual single tests run once and cancellation between passes prevents a restart", async () => {
+test("issue 6: only failed probes switch targets, keeping one result and the real failure category", async () => {
+  const calls = [], results = [];
+  const options = structuredClone(DEFAULT_OPTIONS);
+  const primary = "https://www.gstatic.com/generate_204";
+  const backup = "https://cp.cloudflare.com/generate_204";
+  const summary = await measureServers({
+    ...base, options, retryUnanswered: true, nodes: rows(5),
+    invoke: async (_, { spec }) => {
+      const tags = spec.outbounds.map(o => o.tag);
+      calls.push([spec.url, ...tags]);
+      return Object.fromEntries(tags.filter(tag => tag !== "node-4").map(tag => {
+        if (tag === "node-0") return [tag, { delay: 34 }];
+        if (tag === "node-1" && spec.url === backup) return [tag, { delay: 55 }];
+        return [tag, { delay: 0, failure: tag === "node-2" ? "timeout" : "connection" }];
+      }));
+    },
+    onResults: batch => results.push(...batch),
+  });
+  assert.deepEqual(calls, [
+    [primary, "node-0", "node-1", "node-2", "node-3", "node-4"],
+    [backup, "node-1", "node-2"], [backup, "node-3"],
+  ]);
+  assert.deepEqual(results, [
+    { tag: "node-0", delay: 34 }, { tag: "node-4", delay: null },
+    { tag: "node-1", delay: 55, issue: "fallback" },
+    { tag: "node-2", delay: 0, issue: "timeout" },
+    { tag: "node-3", delay: 0, issue: "connection" },
+  ]);
+  assert.equal(options.urlTest.connectionTestUrl, primary);
+  assert.deepEqual(summary, { alive: 2, total: 5, skipped: 1 });
+});
+
+test("a live single check falls back on the same session and keeps a custom primary intact", async () => {
+  const session = { processGeneration: 8 };
+  const options = structuredClone(DEFAULT_OPTIONS);
+  const custom = "https://my-test.example/ok";
+  options.urlTest.connectionTestUrl = custom;
+  const calls = [], results = [];
+  const summary = await measureServers({
+    ...base, options, retryUnanswered: true, connection: { state: "connected", session },
+    testNode: async (tag, { url, token }) => {
+      assert.equal(token, session);
+      assert.equal(tag, "proxy");
+      calls.push(url);
+      return url === custom ? { delay: 0, failure: "timeout" } : { delay: 72 };
+    },
+    onResults: batch => results.push(...batch),
+  });
+  assert.equal(options.urlTest.connectionTestUrl, custom);
+  assert.deepEqual(calls, [custom, DEFAULT_OPTIONS.urlTest.connectionTestUrl]);
+  assert.deepEqual(results, [{ tag: "proxy", delay: 72, issue: "fallback" }]);
+  assert.deepEqual(summary, { alive: 1, total: 1, skipped: 0 });
+});
+
+test("a controller fault skips the server and a rejected retry keeps the original diagnosis", async () => {
+  const results = [];
+  const connection = { state: "connected", session: {} };
+  let calls = 0;
+  await measureServers({
+    ...base, nodes: rows(2), connection, retryUnanswered: true,
+    testNode: async (tag, { url }) => {
+      calls++;
+      if (tag === "node-0" && url === DEFAULT_OPTIONS.urlTest.connectionTestUrl) {
+        return { delay: 0, failure: "timeout" };
+      }
+      throw Object.assign(new Error("not ready"), { code: "CLASH_API_ERROR" });
+    },
+    onResults: batch => results.push(...batch),
+  });
+  assert.equal(calls, 3);
+  assert.deepEqual(results, [{ tag: "node-1", delay: null }, { tag: "node-0", delay: 0, issue: "timeout" }]);
+});
+
+test("a check with retries disabled runs once and cancellation between passes prevents a restart", async () => {
   let calls = 0, active = true;
   const invoke = async () => { calls++; return { proxy: 0 }; };
   assert.deepEqual(await measureServers({ ...base, invoke }), { alive: 0, total: 1, skipped: 0 });
