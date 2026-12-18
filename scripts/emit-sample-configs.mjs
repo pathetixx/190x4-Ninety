@@ -13,6 +13,8 @@ import { createStrictPrivacyPolicy } from "/lib/strict-privacy-policy.js";
 import { parseLink, parseVless, parseWireguardConf, nodeTag } from "/lib/singbox.js";
 import { parseOpenvpnConf } from "/lib/openvpn.js";
 import { parseXrayConfig } from "/lib/xray-config-import.js";
+import { parseSingboxConfig } from "/lib/singbox-config-import.js";
+import { wireguardEdit, wireguardValues } from "/lib/wireguard-edit.js";
 
 const outDir = process.argv[2];
 if (!outDir) {
@@ -69,6 +71,23 @@ const AWG3_CONF = AWG2_CONF
     + "ContentPaddingAddition = 16-64\nRandomTrailers = on");
 const awg2Node = parseWireguardConf(AWG2_CONF, "AWG2");
 const awg3Node = parseWireguardConf(AWG3_CONF, "AWG3");
+
+// Exercise the actual JSON importer and editor, including a WARP routing key.
+const [warpNode] = parseSingboxConfig({ endpoints: [{
+  type: "wireguard", tag: "Imported WARP", address: wgNode.addresses,
+  private_key: wgNode.privateKey, mtu: 1280,
+  peers: [{
+    address: "203.0.113.1", port: 2408, public_key: wgNode.peers[0].publicKey,
+    reserved: [1, 2, 3], allowed_ips: ["0.0.0.0/0", "::/0"],
+  }],
+  noise: { fake_packet: {
+    enabled: true, count: 2, size: "20-60", delay: { from: 5, to: 15 },
+    header: [1, 2], no_modify: true, mode: "random",
+  } },
+}] }).profiles;
+const edit = wireguardEdit(warpNode, { ...wireguardValues(warpNode), mtu: "1320", count: "3-5" });
+if (!edit.patch?.fakePacket) throw new Error("Missing WARP noise after profile edit");
+const editedWarp = { ...warpNode, ...edit.patch };
 
 // Mieru: TCP with a single port and all parameters from the official example,
 // UDP only with ranges (then server_port doesn't go into the config).
@@ -130,6 +149,10 @@ const cases = [
     xray: true,
   }],
   ["wireguard-single", { profile: wgNode, mode: "tun", options: opts() }],
+  ["wireguard-edited", {
+    source: { kind: "sub", subscription: { name: "WG" }, nodes: [editedWarp, awg3Node] },
+    mode: "proxy", options: opts(),
+  }],
   ["wireguard-mixed", {
     source: { kind: "sub", subscription: { name: "S" }, nodes: [...nodes, awgNode] },
     mode: "tun",

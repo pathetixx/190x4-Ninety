@@ -40,7 +40,7 @@ export function sourceKey(source) {
   return null;
 }
 
-const DISPLAY_ONLY_FIELDS = new Set(["name", "title", "remark", "clashTag"]);
+const DISPLAY_ONLY_FIELDS = new Set(["name", "title", "remark", "clashTag", "wgPrevious"]);
 
 const UNORDERED_XRAY_STRATEGIES = new Set(["leastload", "leastping", "random"]);
 

@@ -1,9 +1,8 @@
-// Ninety · Edit Modal — rename, auto-update, interval
-// Used both for subscriptions (full form) and for single profiles (rename only).
+// Ninety · Edit Modal for subscriptions and standalone profiles.
 
 import { updateSubscription } from "/lib/subscriptions.js";
 import { subscriptionHwid } from "/lib/hwid.js";
-import { updateProfile } from "/lib/singbox.js";
+import { bindWireguardEditor, wireguardFields } from "/lib/wireguard-editor.js";
 import { escapeAttr, escapeHtml } from "/lib/esc.js";
 import { t } from "/lib/i18n/index.js";
 
@@ -55,8 +54,16 @@ function build({ title, fields, onSave }) {
 
   const saveBtn = root.querySelector(".edit-modal__save");
   saveBtn.addEventListener("click", async () => {
-    try { await onSave(root); close(); } catch (e) {
-      console.error("edit save failed", e);
+    if (saveBtn.disabled) return;
+    saveBtn.disabled = true;
+    root.dataset.saving = "true";
+    try {
+      if (await onSave(root) !== false && root.isConnected) close();
+    } catch {
+      console.error("Could not save edited settings");
+    } finally {
+      delete root.dataset.saving;
+      saveBtn.disabled = !!root.querySelector("[role=alert]:not([hidden])");
     }
   });
 
@@ -73,24 +80,35 @@ function build({ title, fields, onSave }) {
   return root;
 }
 
-export function openEditProfile(profile, { onSaved, onToast } = {}) {
+export function openEditProfile(profile, { commit, reconnects, onToast }) {
+  const wg = profile.proto === "wireguard";
   const fields = `
     <label class="edit-modal__field">
       <span class="edit-modal__label">${t("edit.name")}</span>
       <input type="text" id="edit-name" value="${escapeHtml(profile.name || "")}" maxlength="80" autocomplete="off">
     </label>
+    ${wg ? wireguardFields(profile) : ""}
     <div class="edit-modal__hint">${escapeHtml(`${profile.host}:${profile.port} · ${(profile.proto || "vless").toUpperCase()}`)}</div>
   `;
-  build({
+  let read;
+  const root = build({
     title: t("edit.titleProfile"),
     fields,
-    onSave: (root) => {
+    onSave: async () => {
       const name = root.querySelector("#edit-name").value.trim() || profile.name;
-      updateProfile(profile.id, { name });
+      const patch = wg ? read() : {};
+      if (!patch) return false;
+      if (name === profile.name && !Object.keys(patch).length) return true;
+      try {
+        if (!await commit({ name, ...patch })) throw new Error("Profile edit rejected");
+      } catch {
+        onToast?.(t("edit.saveFailed"), "error", 5000);
+        return false;
+      }
       onToast?.(t("edit.saved"), "success", 1400);
-      onSaved?.();
     },
   });
+  if (wg) read = bindWireguardEditor(root, profile, reconnects);
 }
 
 export function openEditSubscription(sub, { onSaved, onToast } = {}) {

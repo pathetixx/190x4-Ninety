@@ -74,6 +74,7 @@ import { configureTrafficRuntime, startMeter, stopMeter, getMeasured, resetMeasu
 import { clearProfileStorage, STORAGE_KEYS } from "/lib/storage-policy.js";
 import {
   clearProfileStore,
+  editProfileInStore,
   initializeProfileStore,
 } from "/lib/profile-store.js";
 import { createQualityEngine } from "/lib/quality-engine.js";
@@ -2740,7 +2741,10 @@ function openProfileMenu(anchor, id, opts) {
     { id: "edit",     label: t("prof.menu.edit"),    icon: ICON_EDIT },
     // WireGuard and OpenVPN share a file: we show the matching extension.
     ...(menuProfile?.proto === "wireguard"
-      ? [{ id: "wg-conf", label: t("prof.menu.copyConf"), icon: ICON_COPY }]
+      ? [
+        { id: "wg-conf", label: t("prof.menu.copyConf"), icon: ICON_COPY },
+        { id: "export", label: t("prof.menu.export"), icon: ICON_COPY },
+      ]
       : []),
     ...(menuProfile?.proto === "openvpn"
       ? [{ id: "ovpn-conf", label: t("prof.menu.copyOvpn"), icon: ICON_COPY }]
@@ -2753,9 +2757,23 @@ function openProfileMenu(anchor, id, opts) {
       const p = loadProfiles().find(x => x.id === id);
       const before = sourceFingerprint(sourceById("single", id));
       if (p) openEditProfile(p, {
-        onSaved: () => mutateSource("single", id, async () => p, t("conn.applyingSettings"), before),
+        reconnects: () => (state === "connected" || state === "connecting")
+          && getActiveKind() === "single" && getActiveProfileId() === id,
+        commit: async patch => {
+          const change = await mutateSource("single", id, () => {
+            const current = sourceById("single", id);
+            if (sourceFingerprint(current) !== before || current?.profile.name !== p.name) return false;
+            return editProfileInStore(id, patch);
+          }, t("conn.applyingSettings"));
+          return change.result;
+        },
         onToast: toast,
       });
+      return;
+    }
+    if (act === "export") {
+      const source = sourceById("single", id);
+      if (source) await exportSingboxJson(source, toast);
       return;
     }
     if (act === "wg-conf") {

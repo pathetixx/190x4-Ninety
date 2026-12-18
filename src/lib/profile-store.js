@@ -521,6 +521,31 @@ export function saveProfilesToStore(list) {
   publish({ ...state, profiles: list });
 }
 
+// An editor waits for its own write before reconnecting. On refusal restore
+// just this row, without rolling back other work or reviving a removed profile.
+export async function editProfileInStore(id, patch) {
+  syncLegacyBeforeReady();
+  const index = state.profiles.findIndex(profile => profile.id === id);
+  if (index < 0 || backendDegraded) return false;
+  const original = state.profiles[index];
+  const profiles = state.profiles.slice();
+  const edited = { ...original, ...patch };
+  profiles[index] = edited;
+  const pending = publish({ ...state, profiles });
+  const submitted = state;
+  const result = await pending;
+  if (!result.error && !result.superseded) return true;
+  const current = state.profiles.find(profile => profile.id === id);
+  if (state === submitted) {
+    // Nothing else could have queued a snapshot containing the failed edit.
+    state = { ...state, profiles: state.profiles.map(p => p === current ? original : p) };
+    emit("ninety:profile-store-changed", { revision });
+  } else if (current && JSON.stringify(current) === JSON.stringify(edited)) {
+    await publish({ ...state, profiles: state.profiles.map(p => p === current ? original : p) });
+  }
+  return false;
+}
+
 export function getActiveProfileIdFromStore() {
   syncLegacyBeforeReady();
   return state.active.profileId;

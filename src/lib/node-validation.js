@@ -221,7 +221,7 @@ export function openvpnIssue(node) {
 
 // Shaping is on if at least one field that will reach the core is set. The conditions
 // repeat buildAmneziaNoise: an empty block doesn't get into the config at all.
-function amneziaActive(awg) {
+export function amneziaActive(awg) {
   if (!awg) return false;
   const num = (value) => Number(awg[value]) || 0;
   if (num("jc") > 0 && num("jmax") > 0) return true;
