@@ -6,6 +6,28 @@ Every release, newest first — the same notes the app shows in its update windo
 
 Все релизы, свежие сверху — те же заметки, что приложение показывает в окне обновления.
 
+## v0.25.0 — 2026-12-18
+
+## English
+
+- In Profiles, you can now change the MTU and junk packet settings for individual WireGuard and AmneziaWG profiles without importing them again.
+- For WARP, you can adjust the packet count, size and delay between packets.
+- For AmneziaWG, you can also edit special packets I1–I5.
+- Ninety checks your changes before saving and lets you restore the previous values.
+- Ninety reconnects when you change the active tunnel’s settings and keeps the connection running when you only rename the profile.
+- You can now export individual WireGuard profiles as sing-box JSON to keep your WARP settings.
+- Ninety now uses supported WARP packet settings from sing-box JSON subscriptions for both connections and latency checks.
+
+## Русский
+
+- В «Профилях» теперь можно менять MTU и параметры шумовых пакетов в отдельных профилях WireGuard и AmneziaWG без повторного импорта.
+- Для WARP можно настроить количество и размер пакетов, а также паузы между ними.
+- Для AmneziaWG можно дополнительно редактировать особые пакеты I1–I5.
+- Ninety проверяет изменения перед сохранением и позволяет вернуть прежние значения.
+- При изменении настроек активного туннеля Ninety переподключается автоматически, а при переименовании профиля соединение сохраняется.
+- Отдельные профили WireGuard теперь можно экспортировать в формате sing-box JSON с сохранением настроек WARP.
+- При подключении и замере задержки Ninety теперь учитывает поддерживаемые параметры шумовых пакетов WARP из подписок sing-box JSON.
+
 ## v0.24.2 — 2026-12-18
 
 ## English
