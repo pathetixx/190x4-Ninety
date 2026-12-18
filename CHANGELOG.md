@@ -6,6 +6,24 @@ Every release, newest first — the same notes the app shows in its update windo
 
 Все релизы, свежие сверху — те же заметки, что приложение показывает в окне обновления.
 
+## v0.24.2 — 2026-12-18
+
+## English
+
+- Ninety now uses Google’s HTTPS endpoint for latency checks by default and keeps any custom test URL you’ve set.
+- If a latency check fails, Ninety retries through the same server using a backup URL from Cloudflare or Google.
+- The Servers tab counts timeouts and connection errors separately and uses an asterisk to mark results from the backup URL.
+- Automatic WARP checks now use the same test URL as other servers.
+- XHTTP connections now use the host, path and mode specified in the link even when the subscription includes conflicting values.
+
+## Русский
+
+- Для замеров задержки Ninety теперь по умолчанию использует HTTPS-адрес Google, а ранее заданный вами адрес сохраняется.
+- Если замер не удался, Ninety повторяет его через тот же сервер по резервному адресу Cloudflare или Google.
+- На вкладке «Серверы» отдельно видны таймауты и ошибки соединения, а замеры по резервному адресу отмечены звёздочкой.
+- Автоматическая проверка WARP теперь использует тот же адрес, что и проверка остальных серверов.
+- При подключении по XHTTP Ninety теперь использует хост, путь и режим из ссылки, даже если в подписке указаны противоречивые значения.
+
 ## v0.24.1 — 2026-12-17
 
 ## English
