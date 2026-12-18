@@ -23,9 +23,10 @@ globalThis.window = {
 };
 
 const { parseXrayConfig } = await import("/lib/xray-config-import.js");
-const { buildConfig, needsXrayBridge, nodeTag, strictPrivacyCandidates } = await import("/lib/singbox.js");
+const { buildConfig, buildIdleProbe, needsXrayBridge, nodeTag, strictPrivacyCandidates } = await import("/lib/singbox.js");
+const { DEFAULT_OPTIONS } = await import("/lib/options.js");
 const { nodeConfigIssue } = await import("/lib/node-validation.js");
-const { preferXrayJson, assignStableNodeIds } = await import("/lib/subscriptions.js");
+const { preferXrayJson, assignStableNodeIds, parseRemoteSubscription } = await import("/lib/subscriptions.js");
 const { nodeRuntimeFingerprint, nodeSemanticFingerprint } = await import("/lib/runtime-identity.js");
 const { createStrictPrivacyPolicy } = await import("/lib/strict-privacy-policy.js");
 
@@ -113,6 +114,26 @@ function location(remarks, {
 }
 
 const allIpHosts = { main: "203.0.113.1", bridge: "203.0.113.2", relay: "203.0.113.3" };
+
+test("six Xray exits stay one German location for import, connection and measurement", () => {
+  const config = location("Германия");
+  config.outbounds = Array.from({ length: 6 }, (_, index) =>
+    vless(index === 0 ? "proxy" : "reserve-" + index, "de" + index + ".example"));
+  const { profiles, skipped } = parseRemoteSubscription(JSON.stringify([config]));
+  assert.equal(skipped, 0);
+  assert.equal(profiles.length, 1);
+  const [node] = profiles;
+  assert.equal(node.name, "Германия");
+  assert.equal(node.balancer.candidates.length, 6);
+  const live = buildConfig({ profile: node, mode: "proxy", xray: true });
+  const idle = buildIdleProbe([{ ...node, clashTag: "proxy" }], DEFAULT_OPTIONS);
+  assert.equal(idle.outbounds.length, 1);
+  assert.equal(idle.endpoints.length, 0);
+  for (const bridge of [live.xray, idle.xray]) {
+    assert.equal(bridge.routing.balancers.length, 1);
+    assert.equal(bridge.outbounds.filter(server => server.protocol === "vless").length, 6);
+  }
+});
 
 test("локация с балансировщиком — один профиль с резервами и транзитными узлами", () => {
   const { profiles, skipped } = parseXrayConfig([location("🇩🇪 Германия")]);

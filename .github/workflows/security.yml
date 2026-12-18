@@ -101,6 +101,9 @@ jobs:
           cache: false
       - name: Install govulncheck
         run: go install golang.org/x/vuln/cmd/govulncheck@v1.6.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .nvmrc
       - name: Audit the pinned sing-box core
         shell: bash
         run: |
@@ -139,6 +142,9 @@ jobs:
             echo "govulncheck found no unallowlisted reachable function or method vulnerability in the built binary"
             jq -s -r '.[] | select(.finding?) | .finding | "module-only finding: \(.osv // "unknown")"' "$tmpdir/sing-box-vulns.json" | sort -u
           )
+          # Reuse the audited binary to catch rejected endpoint options before release.
+          node --import ./tests/register.mjs scripts/emit-sample-configs.mjs "$tmpdir/samples"
+          "$tmpdir/sing-box" check -c "$tmpdir/samples/wireguard-edited.json"
       - name: Audit pinned Xray core
         shell: bash
         run: |

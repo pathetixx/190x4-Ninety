@@ -442,6 +442,52 @@
   border-color: var(--accent-bright);
 }
 .edit-modal__save:active { transform: translateY(1px); }
+.edit-modal__save:disabled { opacity: 0.55; cursor: default; box-shadow: none; }
+
+.edit-modal--wg .edit-modal__panel {
+  width: min(498px, calc(100vw - 32px));
+  max-height: calc(100vh - 48px);
+}
+.edit-modal--wg .edit-modal__body {
+  display: grid;
+  grid-template-columns: minmax(0, 2fr) minmax(94px, 1fr);
+  align-items: end;
+  overflow-y: auto;
+  min-height: 0;
+}
+.edit-modal--wg .edit-modal__field { min-width: 0; }
+.edit-modal--wg .edit-modal__body > .edit-modal__field > span { font: 12px/1.45 var(--font-body); text-transform: none; letter-spacing: normal; color: var(--text-mid); }
+.edit-modal--wg .edit-modal__field input { width: 100%; font-variant-numeric: tabular-nums; }
+.edit-modal--wg .edit-modal__hint, .wg-edit { grid-column: 1 / -1; }
+.edit-modal--wg .edit-modal__head, .edit-modal--wg .edit-modal__foot { flex: none; }
+.edit-modal--wg .edit-modal__foot { flex-wrap: wrap; }
+.edit-modal--wg .edit-modal__save { height: auto; min-height: 34px; padding-block: 7px; }
+.wg-edit { display: grid; gap: 12px; border-top: 1px solid var(--line-1); padding-top: 14px; }
+.wg-toggle {
+  position: relative; display: flex; align-items: center; justify-content: space-between;
+  gap: 10px; font-size: 13px; font-weight: 500; color: var(--text-hi); cursor: pointer;
+}
+.wg-toggle input { position: absolute; inset-inline-end: 0; opacity: 0; }
+.wg-toggle .switch { flex: none; pointer-events: none; }
+.wg-toggle input:focus-visible + .switch { outline: 2px solid var(--accent); outline-offset: 3px; }
+.wg-burst { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; align-items: end; }
+.wg-label, .wg-note { font-size: 12px; line-height: 1.45; color: var(--text-mid); }
+.wg-label bdi { font: 11px var(--font-mono); color: var(--text-hi); }
+.wg-special summary, .wg-previous { font-size: 12px; color: var(--text-mid); cursor: pointer; }
+.wg-special summary:hover, .wg-previous:hover { color: var(--text-hi); }
+.wg-special .edit-modal__field { display: grid; grid-template-columns: 26px minmax(0, 1fr); align-items: center; margin-top: 8px; }
+.wg-special input { font-family: var(--font-mono); }
+.wg-previous { justify-self: start; text-align: start; text-decoration: underline; text-underline-offset: 3px; }
+.edit-modal--wg input[aria-invalid="true"] { border-color: var(--err); }
+#wg-edit-error {
+  padding: 8px 20px; font-size: 12px; color: var(--text-hi);
+  background: color-mix(in srgb, var(--err) 14%, transparent); overflow-wrap: anywhere;
+}
+@media (max-width: 470px) {
+  .wg-burst { grid-template-columns: 1fr; gap: 8px; }
+  .wg-burst .edit-modal__field { display: grid; grid-template-columns: 1fr 100px; align-items: center; }
+  .edit-modal--wg .edit-modal__foot > button { flex: auto; }
+}
 
 /* ═══ UPDATE MODAL ═══════════════════════════════════════════ */
 .update-modal {

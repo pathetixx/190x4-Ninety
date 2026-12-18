@@ -2,6 +2,7 @@
 // Protocol parsers live in protocol-parsers.js; here — the builder + the storage facade.
 
 import { DEFAULT_OPTIONS } from "/lib/options.js";
+import { normalizeFakePacket } from "/lib/wireguard-noise.js";
 import { DEFAULT_PROBE_URL } from "/lib/probe-targets.js";
 import { t } from "/lib/i18n/index.js";
 import { uid } from "/lib/uid.js";
@@ -1241,6 +1242,10 @@ function buildWireguardEndpoint(p, tag, pinServerResolver = false) {
   if (p.listenPort) endpoint.listen_port = p.listenPort;
   const amnezia = buildAmneziaNoise(p.awg);
   if (amnezia) endpoint.noise = { amnezia };
+  else if (p.fakePacket) {
+    const packet = normalizeFakePacket(p.fakePacket);
+    if (packet) endpoint.noise = { fake_packet: packet };
+  }
   // The peer address is resolved before the tunnel is up — the same case as
   // the address of a regular server (see pinServerResolver in buildConfig).
   if (pinServerResolver && peers.some((peer) => !isIpLiteral(peer.host))) {
@@ -2329,16 +2334,6 @@ export function removeAllProfiles() {
   saveProfiles([]);
   setActiveProfileId(null);
   return removed;
-}
-
-// Targeted update of a single profile's fields (rename, etc.).
-export function updateProfile(id, patch) {
-  const list = loadProfiles();
-  const idx = list.findIndex(p => p.id === id);
-  if (idx < 0) return null;
-  list[idx] = { ...list[idx], ...patch };
-  saveProfiles(list);
-  return list[idx];
 }
 
 // 3 modes:

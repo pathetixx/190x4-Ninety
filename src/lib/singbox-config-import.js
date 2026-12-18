@@ -13,6 +13,8 @@
 // without which the node works, just without that optimization.
 
 import { parseAwgHeader, parseLink } from "/lib/protocol-parsers.js";
+import { amneziaActive } from "/lib/node-validation.js";
+import { normalizeFakePacket } from "/lib/wireguard-noise.js";
 import { safeJsonParse } from "/lib/config-format.js";
 import {
   bareHost,
@@ -376,7 +378,7 @@ function wireguardProfile(endpoint) {
   const amnezia = isPlainObject(endpoint.noise?.amnezia) ? endpoint.noise.amnezia : {};
   const num = (key) => Number(amnezia[key]) || 0;
   const primary = peers[0];
-  return {
+  const profile = {
     raw: `wg-conf://${primary.host}:${primary.port}`,
     proto: "wireguard",
     name: endpoint.tag || primary.host,
@@ -403,6 +405,13 @@ function wireguardProfile(endpoint) {
     },
     ignored: [],
   };
+  // Preserve the existing AmneziaWG behavior if a panel supplied both.
+  // The core rejects simultaneous bursts, even on different peers.
+  if (!amneziaActive(profile.awg)) {
+    const packet = normalizeFakePacket(endpoint.noise?.fake_packet);
+    if (packet) profile.fakePacket = packet;
+  }
+  return profile;
 }
 
 // OpenVPN is already represented by endpoint options; we carry them over without losing fields.
