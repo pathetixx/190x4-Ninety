@@ -36,7 +36,7 @@ When something breaks, you get diagnostics instead of guesswork.
 | Area | What Ninety does |
 | --- | --- |
 | **Connection modes** | Local proxy, Windows system proxy and full **VPN · TUN** mode. UAC appears only when TUN actually needs elevation; Ninety can also start elevated at login. On an open Wi-Fi outside your trusted list it can switch to TUN by itself and put the previous mode back once the network is safe again. |
-| **Sources** | Imports subscription URLs, individual proxy links, ready-made sing-box and Xray configs (JSON), TrustTunnel `.toml` endpoints, WireGuard/AmneziaWG `.conf` files and single-file OpenVPN `.ovpn` profiles. Any of these also work as the body of a subscription URL. Clipboard import is built in, while deep links remain optional. |
+| **Sources** | Imports subscription URLs, individual proxy links, Clash (YAML or JSON), sing-box and Xray configs (JSON), TrustTunnel `.toml` endpoints, WireGuard/AmneziaWG `.conf` files and single-file OpenVPN `.ovpn` profiles. Any of these also work as the body of a subscription URL. Clipboard import is built in, while deep links remain optional. |
 | **Device limits** | Subscriptions from panels that count devices can send a per-subscription device identifier. The switch is off by default, the identifier is derived one way from a machine value, and it is shown, copied or changed in Settings. |
 | **Node control** | Server grid with country flags, live delay checks, automatic selection, favourites, tray switching and tracking of the node currently used by the connection. |
 | **Protocols** | VLESS, VMess, Trojan, Shadowsocks, Hysteria2, Hysteria, TUIC, AnyTLS, Mieru, SOCKS, NaiveProxy, TrustTunnel, WireGuard/AmneziaWG, OpenVPN and WARP. |
@@ -89,6 +89,8 @@ Updates are downloaded from inside the app. When a VPN connection is already act
    - **Proxy** — starts a local SOCKS/HTTP proxy on `127.0.0.1`. Applications must be configured manually.
    - **VPN · TUN** — sends system traffic through the tunnel and requires elevation.
 4. Click the central disc to connect. Click it again to disconnect.
+
+**Clash subscriptions.** Paste the subscription URL to keep the server list up to date automatically. For a one-time import, open a `.yaml`, `.yml` or `.json` file or paste its contents. Ninety imports supported servers from `proxies` and uses its own server selection, routing and DNS. It skips groups, rules and external `proxy-providers`.
 
 If the connection does not start, open **Logs** first. The log screen shows startup, bridge and routing errors without making you search through application folders.
 

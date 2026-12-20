@@ -320,10 +320,11 @@ test("подписка отдала конфиг вместо списка сс�
   assert.equal(detectAddInput(encoded).kind, "client-config");
 });
 
-test("подписка с нечитаемым конфигом называет формат, а не молчит про пустоту", () => {
+test("неполная запись Clash учитывается в числе пропущенных серверов", () => {
   const result = parseSubscriptionEntries("proxies:\n  - name: a\n    type: vless\n");
   assert.equal(result.format, "clash");
   assert.equal(result.profiles.length, 0);
+  assert.equal(result.skipped, 1);
 });
 
 test("обычный список ссылок разбирается по-прежнему и форматом не считается", () => {

@@ -1,0 +1,34 @@
+# Synthetic servers used by the core configuration check. No connections are made.
+proxies:
+  - name: Reality
+    type: vless
+    server: one.example
+    port: 443
+    uuid: 00000000-0000-4000-8000-000000000001
+    flow: xtls-rprx-vision
+    servername: edge.example
+    tls: true
+    client-fingerprint: chrome
+    reality-opts:
+      public-key: BwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwc
+      short-id: 00123456
+  - name: WebSocket
+    type: vmess
+    server: two.example
+    port: 443
+    uuid: 00000000-0000-4000-8000-000000000002
+    network: ws
+    tls: true
+    ws-opts: {path: /ws, headers: {Host: cdn.example}}
+  - name: gRPC
+    type: trojan
+    server: three.example
+    port: 443
+    password: example
+    network: grpc
+    grpc-opts: {grpc-service-name: demo}
+  - {name: SS, type: ss, server: four.example, port: 8443, cipher: aes-128-gcm, password: example}
+  - {name: HY2, type: hysteria2, server: five.example, ports: 5000-5010, password: example}
+  - {name: TUIC, type: tuic, server: six.example, port: 443, uuid: 00000000-0000-4000-8000-000000000003, password: example}
+  - {name: AnyTLS, type: anytls, server: seven.example, port: 443, password: example}
+  - {name: SOCKS5, type: socks5, server: eight.example, port: 1080}

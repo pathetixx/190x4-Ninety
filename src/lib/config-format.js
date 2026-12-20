@@ -47,12 +47,19 @@ function looksLikeSingbox(root) {
 // Clash is usually YAML, but JSON is its subset, and panels make use of that:
 // BPB-Worker-Panel serves the clash subscription exactly as JSON. Checking only
 // YAML means not recognizing the format exactly where it occurs most often.
-// We have nothing to parse it with here anyway — we recognize it to name it.
-const CLASH_YAML_RE = /^\s*proxies\s*:/m;
+// This is only a hint. Parse YAML once, in the importer, and read only root
+// proxies. The first field of a proxy need not be its name.
+const CLASH_YAML_RE = /^(?:---[ \t]+)?[ \t]*["']?(?:proxies|proxy-providers|proxy-groups)["']?[ \t]*:/m;
+const CLASH_FLOW_RE = /[,{][ \t]*["']?(?:proxies|proxy-providers|proxy-groups)["']?[ \t]*:/;
+
+export function looksLikeClashYaml(text) {
+  const s = text.trimStart();
+  return CLASH_YAML_RE.test(s) || (/^(?:---\s+)?[{[]/.test(s) && CLASH_FLOW_RE.test(s));
+}
 
 function looksLikeClash(root) {
   return configList(root).some(config => Array.isArray(config.proxies)
-    && config.proxies.some(proxy => isPlainObject(proxy) && proxy.name && proxy.type && proxy.server));
+    || isPlainObject(config["proxy-providers"]) || Array.isArray(config["proxy-groups"]));
 }
 
 // ZIP: the local header signature. The subscription body arrives as a string, but these
@@ -72,7 +79,7 @@ export function detectConfigFormat(text) {
     if (looksLikeClash(root)) return "clash";
     return null;
   }
-  if (CLASH_YAML_RE.test(s) && /^\s*-\s+(?:name|\{)/m.test(s)) return "clash";
+  if (looksLikeClashYaml(s)) return "clash";
   return null;
 }
 

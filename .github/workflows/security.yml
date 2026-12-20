@@ -142,9 +142,10 @@ jobs:
             echo "govulncheck found no unallowlisted reachable function or method vulnerability in the built binary"
             jq -s -r '.[] | select(.finding?) | .finding | "module-only finding: \(.osv // "unknown")"' "$tmpdir/sing-box-vulns.json" | sort -u
           )
-          # Reuse the audited binary to catch rejected endpoint options before release.
+          # Check generated profiles with the same core we just audited.
           node --import ./tests/register.mjs scripts/emit-sample-configs.mjs "$tmpdir/samples"
           "$tmpdir/sing-box" check -c "$tmpdir/samples/wireguard-edited.json"
+          "$tmpdir/sing-box" check -c "$tmpdir/samples/clash.json"
       - name: Audit pinned Xray core
         shell: bash
         run: |

@@ -81,6 +81,51 @@ async function until(check) {
   assert.ok(check(), "ожидаемое состояние окна не появилось");
 }
 
+test("Clash из файла и буфера обмена проходит предпросмотр и сохраняется только после подтверждения", async ctx => {
+  const html = readFileSync(new URL("../src/index.html", import.meta.url), "utf8");
+  const accept = html.match(/id="add-modal-file"[^>]*accept="([^"]+)"/)[1].split(",");
+  for (const ext of [".yml", ".yaml", ".json"]) assert.ok(accept.includes(ext));
+
+  const server = { type: "trojan", name: "First", server: "first.example", port: 443, password: "example" };
+  const yaml = "proxies:\n - " + JSON.stringify(server) + "\n - {type: unknown}";
+  const json = JSON.stringify({ proxies: [server, { ...server, server: "second.example" }] });
+  const previous = Object.getOwnPropertyDescriptor(globalThis, "navigator");
+  Object.defineProperty(globalThis, "navigator", {
+    value: { clipboard: { readText: async () => json } }, configurable: true,
+  });
+  ctx.after(() => {
+    if (previous) Object.defineProperty(globalThis, "navigator", previous);
+    else delete globalThis.navigator;
+  });
+  for (const input of ["file", "paste"]) {
+    await start();
+    if (input === "file") {
+      field("file").files = [{ name: "clash.yml", text: async () => yaml }];
+      await field("file").dispatch("change");
+    } else {
+      await field("paste").dispatch("click");
+      await until(() => field("url").value === json);
+    }
+    assert.equal(field("det").dataset.kind, "client-config");
+    assert.match(field("det-info").innerHTML, /Clash/);
+    assert.equal(field("submit").disabled, false);
+    assert.equal(storage.has("ninety.profiles.v1"), false);
+    await field("submit").dispatch("click");
+    const stored = JSON.parse(storage.get("ninety.profiles.v1"));
+    assert.equal(stored.length, input === "file" ? 1 : 2);
+    assert.equal(stored[0].host, "first.example");
+    assert.equal(new Set(stored.map(p => p.id)).size, stored.length);
+    assert.equal(elements.get("add-modal").hidden, true);
+  }
+});
+
+test("Clash с одними провайдерами объясняет, что нужен список серверов", async () => {
+  await start();
+  await paste("proxy-providers:\n  main: {type: http, url: https://provider.example/list}");
+  assert.equal(field("submit").disabled, true);
+  assert.match(field("det-info").innerHTML, /Clash.*proxies/);
+});
+
 test("поля логина и пароля нужны только .ovpn без встроенных учётных данных", async () => {
   await start();
   assert.equal(field("credentials").hidden, true);
