@@ -2233,10 +2233,7 @@ export function addProfileFromVless(raw) {
 
 // A universal adder — works for any supported protocol.
 function storeProfile(parsed) {
-  const id = uid("p_");
-  const list = loadProfiles();
-  list.push({ ...parsed, id });
-  saveProfiles(list);
+  const [{ id }] = addParsedProfiles([parsed]);
   return { id, profile: parsed };
 }
 
@@ -2244,11 +2241,12 @@ export function addProfileFromLink(raw) {
   return storeProfile(parseLink(raw));
 }
 
-// A profile not parsed from a link: importing a ready sing-box config returns
-// already normalized nodes (including a WireGuard endpoint, which has no
-// share link of its own at all).
-export function addParsedProfile(profile) {
-  return storeProfile(profile);
+// A single Clash file can contain hundreds of servers. Save one snapshot
+// instead of cloning and serializing the entire store for every row.
+export function addParsedProfiles(profiles) {
+  const added = profiles.map(profile => ({ ...profile, id: uid("p_") }));
+  if (added.length) saveProfiles(loadProfiles().concat(added));
+  return added;
 }
 
 // Importing TrustTunnel from an endpoint .toml (pasted as text or loaded as a file).

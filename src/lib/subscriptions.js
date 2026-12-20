@@ -10,7 +10,8 @@ import { nodeSemanticFingerprint } from "/lib/runtime-identity.js";
 import { isPlaceholderNode, partitionNodes, withoutPlaceholders } from "/lib/node-validation.js";
 import { looksLikeWireguardConf, parseTrustTunnelToml, parseWireguardConf, profileProto } from "/lib/protocol-parsers.js";
 import { looksLikeOpenvpnConf, parseOpenvpnConf } from "/lib/openvpn.js";
-import { detectConfigFormat, parseClientConfig, unsupportedFormatMessage } from "/lib/config-import.js";
+import { detectConfigFormat, emptyConfigMessage, parseClientConfig } from "/lib/config-import.js";
+import { looksLikeClashYaml } from "/lib/config-format.js";
 import { xrayGroupServers } from "/lib/xray-config-import.js";
 import { getRememberedProxySelection, rememberProxySelection } from "/lib/proxy-selection.js";
 import { looksLikeAmneziaKey } from "/lib/amnezia-key.js";
@@ -96,6 +97,7 @@ function looksLikeJsonText(text) {
 function bodyIsRecognizable(text) {
   return KNOWN_PROTO_RE.test(text)
     || looksLikeJsonText(text)
+    || looksLikeClashYaml(text)
     || looksLikeWireguardConf(text)
     || looksLikeOpenvpnConf(text)
     || looksLikeTrustTunnelToml(text);
@@ -118,8 +120,7 @@ function parseSingleFileBody(text) {
  * Parses the subscription body. Parses the lines and immediately rejects nodes the
  * core won't accept: one such node brings down the initialization of the whole config, i.e.
  * the whole subscription. We count the rejected ones to tell the user honestly.
- * Supports: a plain newline list, a base64-encoded list, a ready sing-box config
- * (JSON) — only the server part is taken from it.
+ * Supports plain and base64-wrapped lists, client configs and standalone files.
  * `format` is filled in when the body turned out to be a client config: the caller uses it to
  * explain an empty result instead of a faceless "no supported configs".
  * @returns {{profiles: object[], skipped: number, format: string|null}}
@@ -137,10 +138,9 @@ export function parseSubscriptionEntries(body) {
     originalText = decoded;
   }
 
-  const { format, profiles: fromConfig, skipped: configSkipped } = parseClientConfig(text);
+  // Trimming the first line of an indented YAML block changes its structure.
+  const { format, profiles: fromConfig, skipped: configSkipped } = parseClientConfig(originalText);
   if (format) {
-    // A format we have nothing to read with (Clash) yields zero servers: the caller
-    // will name it instead of a faceless "no supported configs".
     const { usable, skipped: rejected } = partitionNodes(fromConfig);
     for (const { node, issue } of rejected) {
       console.warn("subscription: skip unusable node", issue.code, node?.host);
@@ -209,10 +209,11 @@ export function detectAddInput(raw) {
   const s = String(raw || "").trim();
   if (!s) return { kind: "empty" };
 
-  // A ready client config is checked first: the recognition is exact (the JSON must
-  // parse), while the heuristics below could get it wrong.
+  // A client config can itself contain URLs, including in comments.
   const pastedFormat = detectConfigFormat(s);
-  if (pastedFormat) return { kind: "client-config", content: s, format: pastedFormat };
+  if (pastedFormat) {
+    return { kind: "client-config", content: pastedFormat === "clash" ? String(raw) : s, format: pastedFormat };
+  }
 
   // AmneziaVPN key: compressed JSON in base64url behind the vpn:// scheme. It's parsed
   // asynchronously when adding, here it's enough to recognize the shape.
@@ -250,10 +251,10 @@ export function detectAddInput(raw) {
 
   // A base64 list or a base64-wrapped config?
   const decoded = safeDecodeBase64(s);
-  if (decoded && KNOWN_PROTO_RE.test(decoded)) return { kind: "list", content: decoded };
   if (decoded) {
     const decodedFormat = detectConfigFormat(decoded);
     if (decodedFormat) return { kind: "client-config", content: decoded, format: decodedFormat };
+    if (KNOWN_PROTO_RE.test(decoded)) return { kind: "list", content: decoded };
     if (looksLikeOpenvpnConf(decoded)) return { kind: "ovpn-conf", content: decoded };
   }
 
@@ -685,7 +686,7 @@ export async function addSubscriptionFromUrl(url, customName = "", intervalHours
   const { info, parsed, xrayJson } = await fetchRemoteSubscription(u, { hwid, scopedHwid: true });
   const { profiles, received, skipped, format } = parsed;
   if (profiles.length === 0) {
-    const err = new Error(unsupportedFormatMessage(format) || t("subs.noVless"));
+    const err = new Error(emptyConfigMessage(format) || t("subs.noVless"));
     err.hwid = hwidSignal(info, received, { sent: hwid });
     throw err;
   }
@@ -728,7 +729,7 @@ export async function addSubscriptionFromUrl(url, customName = "", intervalHours
   }
   // The panel's device limit signal lives only in the response: it has no place in the subscription
   // record — it's about this request, not about the subscription itself.
-  return { ...sub, hwidSignal: hwidSignal(info, received, { sent: hwid }) };
+  return { ...sub, format, hwidSignal: hwidSignal(info, received, { sent: hwid }) };
 }
 
 /**
@@ -747,7 +748,7 @@ export async function refreshSubscription(id, { allowRequest, viaTunnel, allowDi
   if (allowRequest) checkSubscriptionRoute(allowRequest, subscriptionProxy());
   const { profiles, received, skipped, format } = parsed;
   if (profiles.length === 0) {
-    const err = new Error(unsupportedFormatMessage(format) || t("subs.emptyOrInvalid"));
+    const err = new Error(emptyConfigMessage(format) || t("subs.emptyOrInvalid"));
     err.hwid = hwidSignal(info, received, { sent: !!cur.hwid });
     throw err;
   }

@@ -2536,6 +2536,18 @@ function closeWizard() {
   syncEmptyState();
 }
 
+// A URL input strips line breaks. Hand multiline clipboard contents to the
+// normal import preview before that happens, including native Ctrl+V.
+function previewMultilineImport(text) {
+  if (!/[\r\n]/.test(text?.trim() || "")) return false;
+  openAddModal({ prefillUrl: text });
+  return true;
+}
+
+document.getElementById("onb-import-url")?.addEventListener("paste", event => {
+  if (previewMultilineImport(event.clipboardData?.getData("text/plain"))) event.preventDefault();
+});
+
 // Delegated handlers for the wizard buttons
 document.getElementById("onboarding-screen")?.addEventListener("click", async (e) => {
   const next = e.target.closest("[data-onb-next]");
@@ -2551,7 +2563,11 @@ document.getElementById("onboarding-screen")?.addEventListener("click", async (e
   if (e.target.closest("[data-onb-finish]")) { closeWizard(); return; }
   const importInput = document.getElementById("onb-import-url");
   if (e.target.closest("[data-onb-paste]")) {
-    try { importInput.value = (await navigator.clipboard.readText() || "").trim(); } catch {}
+    try {
+      const text = await navigator.clipboard.readText();
+      if (previewMultilineImport(text)) return;
+      importInput.value = (text || "").trim();
+    } catch {}
     importInput?.focus();
     return;
   }

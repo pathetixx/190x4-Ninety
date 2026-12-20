@@ -12,6 +12,7 @@
 // on the name, so the same server under two names is one server.
 
 import { CONFIG_FORMAT_NAMES, detectConfigFormat } from "/lib/config-format.js";
+import { parseClashConfig } from "/lib/clash-config-import.js";
 import { parseSingboxConfig } from "/lib/singbox-config-import.js";
 import { parseXrayConfig } from "/lib/xray-config-import.js";
 import { nodeSemanticFingerprint } from "/lib/runtime-identity.js";
@@ -20,6 +21,7 @@ import { t } from "/lib/i18n/index.js";
 export { detectConfigFormat };
 
 const PARSERS = {
+  clash: parseClashConfig,
   "sing-box": parseSingboxConfig,
   xray: parseXrayConfig,
 };
@@ -61,7 +63,12 @@ export function unsupportedFormatMessage(format) {
   return name ? t("subs.foreignConfig", { format: name }) : null;
 }
 
-/** Format name for display: "sing-box", "Xray". */
+// A provider-only Clash document can be valid but contain no embedded servers.
+export function emptyConfigMessage(format) {
+  return format === "clash" ? t("subs.clashEmpty") : unsupportedFormatMessage(format);
+}
+
+/** Format name for display: "sing-box", "Xray", "Clash". */
 export function configFormatName(format) {
   return CONFIG_FORMAT_NAMES[format] || "";
 }

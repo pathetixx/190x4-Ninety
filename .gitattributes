@@ -6,5 +6,8 @@ src-tauri/windows/license.rtf -text
 # the generator on the release runner.
 src/lib/build-info.js -text
 
+# Keep the published browser module byte-for-byte, including upstream whitespace.
+src/vendor/js-yaml.mjs -text whitespace=-blank-at-eol
+
 # zapret2 Lua scripts ship byte-identical to upstream (engine-watch compares hashes).
 src-tauri/dpi/lua/*.lua -text

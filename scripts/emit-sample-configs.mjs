@@ -14,6 +14,7 @@ import { parseLink, parseVless, parseWireguardConf, nodeTag } from "/lib/singbox
 import { parseOpenvpnConf } from "/lib/openvpn.js";
 import { parseXrayConfig } from "/lib/xray-config-import.js";
 import { parseSingboxConfig } from "/lib/singbox-config-import.js";
+import { parseClientConfig } from "/lib/config-import.js";
 import { wireguardEdit, wireguardValues } from "/lib/wireguard-edit.js";
 
 const outDir = process.argv[2];
@@ -99,6 +100,8 @@ const mieruUdp = parseLink("mierus://user:pass@mieru2.example.net?port=2000-2010
 // OpenVPN: a provider TLS profile (tls-crypt, auth-user-pass, several
 // remotes) and a static key. The keys in the files are self-signed, CI only.
 const profilesDir = join(dirname(fileURLToPath(import.meta.url)), "sample-profiles");
+const clash = parseClientConfig(readFileSync(join(profilesDir, "clash.yaml"), "utf8"));
+if (clash.profiles.length !== 8 || clash.skipped) throw new Error("Missing Clash sample servers");
 const ovpnTls = parseOpenvpnConf(readFileSync(join(profilesDir, "openvpn-tls.ovpn"), "utf8"), "OVPN",
   { username: "user", password: "pass" });
 const ovpnStatic = parseOpenvpnConf(readFileSync(join(profilesDir, "openvpn-static.ovpn"), "utf8"), "OVPN static");
@@ -117,6 +120,7 @@ const opts = (over = {}) => ({ ...structuredClone(DEFAULT_OPTIONS), ...over });
 
 const cases = [
   ["proxy", { source: sub, mode: "proxy", options: opts(), xray: true }],
+  ["clash", { source: { ...sub, nodes: clash.profiles }, mode: "proxy", options: opts() }],
   ["system-proxy", { source: sub, mode: "systemProxy", options: opts(), xray: true }],
   ["tun", { source: sub, mode: "tun", options: opts(), xray: true }],
   ["block-ads", { source: sub, mode: "tun", options: opts({ blockAds: true }), xray: true }],
@@ -181,6 +185,9 @@ const cases = [
 
 for (const [name, args] of cases) {
   const { config } = buildConfig(args);
+  if (name === "clash" && config.outbounds.filter(o => o.server).length !== clash.profiles.length) {
+    throw new Error("Clash sample lost a server during validation");
+  }
   writeFileSync(join(outDir, `${name}.json`), JSON.stringify(config, null, 2));
   console.log(`wrote ${name}.json`);
 }

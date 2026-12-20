@@ -143,6 +143,18 @@ Redistributed unmodified.
 
 ---
 
+## js-yaml — `src/vendor/js-yaml.mjs`
+
+The client parses Clash subscriptions locally. The browser module is the
+unmodified `dist/browser/js-yaml.esm.min.mjs` from the npm package
+[`js-yaml@5.6.1`](https://www.npmjs.com/package/js-yaml/v/5.6.1).
+
+| | |
+| --- | --- |
+| Source | <https://github.com/nodeca/js-yaml> |
+| License | [MIT](./js-yaml.txt) |
+| Module SHA-256 | `3ffc44788969d806ef1e623f6335de7080f7f2eeb550cca49d055634f0f21208` |
+
 ## Getting the source
 
 For every component above, the corresponding source is available from the

@@ -41,6 +41,8 @@ const CLASH_YAML = [
   '  - name: "node"',
   "    type: vless",
   "    server: panel.example",
+  "    port: 443",
+  "    uuid: 89b3cbba-e6ac-485a-9481-976a0415eab9",
 ].join("\n");
 
 // ZIP: the local header signature. The subscription body reaches the frontend as a string,
@@ -53,13 +55,15 @@ test("clash в виде JSON распознаётся так же, как YAML",
   assert.equal(detectConfigFormat(CLASH_YAML), "clash");
 });
 
-test("подписка с конфигом Clash называет формат и говорит, что взять вместо него", () => {
-  const result = parseSubscriptionEntries(CLASH_JSON);
-  assert.equal(result.format, "clash");
-  assert.equal(result.profiles.length, 0);
-  const message = unsupportedFormatMessage("clash");
-  assert.match(message, /Clash/);
-  assert.match(message, /sing-box/);
+test("подписка Clash в JSON или YAML импортирует серверы без групп и правил", () => {
+  for (const body of [CLASH_JSON, CLASH_YAML]) {
+    const result = parseSubscriptionEntries(body);
+    assert.equal(result.format, "clash");
+    assert.equal(result.profiles.length, 1);
+    assert.equal(result.profiles[0].host, "panel.example");
+    assert.equal(result.skipped, 0);
+    assert.equal(unsupportedFormatMessage(result.format), null);
+  }
 });
 
 test("тело-архив опознаётся и объясняется, а не выглядит пустой подпиской", () => {

@@ -14,12 +14,12 @@ import {
 import { askEnableHwid } from "/lib/hwid-prompt.js";
 import {
   configFormatName,
+  emptyConfigMessage,
   parseClientConfig,
-  unsupportedFormatMessage,
 } from "/lib/config-import.js";
 import { partitionNodes } from "/lib/node-validation.js";
 import {
-  addParsedProfile,
+  addParsedProfiles,
   addProfileFromVless,
   addOpenvpnFromConf,
   addTrustTunnelFromToml,
@@ -58,10 +58,7 @@ DET_ICONS.url = DET_ICONS.empty;
 DET_ICONS.duplicate = DET_ICONS.unknown;
 DET_ICONS["ovpn-conf"] = DET_ICONS["wg-conf"];
 
-// Parsing a config means JSON.parse of a foreign file, and the recognition strip
-// is recomputed on every keystroke. We keep the result of the last
-// parse: the user pastes a config rather than typing it, and parsing
-// the same text again gives nothing.
+// The preview and the submit handler use the same validated profiles.
 let lastConfigParse = { text: null, result: null };
 function parseConfigCached(text) {
   if (lastConfigParse.text === text) return lastConfigParse.result;
@@ -105,7 +102,7 @@ function describeInput(raw) {
     setDetection("empty", "add.detEmptyK", escapeHtml(t("add.detEmptyD")));
     return { ok: false, kind: "empty", host: "" };
   }
-  const d = detectAddInput(s);
+  const d = detectAddInput(raw);
   if (d.kind === "url") {
     const host = hostOf(d.url) || d.url;
     // A duplicate is visible before pressing "Add", not after the request to the panel.
@@ -138,22 +135,16 @@ function describeInput(raw) {
     return { ok: true, kind: "list", host: "" };
   }
   if (d.kind === "client-config") {
-    // A format we have nothing to read with (Clash) is named directly: the user
-    // needs to know which of the panel's links to take instead of this one.
-    const unreadable = unsupportedFormatMessage(d.format);
-    if (unreadable) {
-      setDetection("unknown", "add.detUnknownK", escapeHtml(unreadable));
-      return { ok: false, kind: "client-config", host: "" };
-    }
     const { profiles } = parseConfigCached(d.content);
     if (!profiles.length) {
-      setDetection("unknown", "add.detUnknownK", escapeHtml(t("add.errNoConfigs")));
+      setDetection("unknown", "add.detUnknownK", escapeHtml(emptyConfigMessage(d.format) || t("add.errNoConfigs")));
       return { ok: false, kind: "client-config", host: "" };
     }
     // How many nodes weren't taken is reported after adding (msgListSkipped):
     // in the recognition strip what matters is what exactly was recognized.
+    const label = d.format === "clash" ? t("subs.clashServers") : configFormatName(d.format);
     setDetection("client-config", "add.detSbConfigK",
-      `<b>${escapeHtml(tn("add.detListN", profiles.length))}</b><s>·</s>${escapeHtml(configFormatName(d.format))}`);
+      `<b>${escapeHtml(tn("add.detListN", profiles.length))}</b><s>·</s>${escapeHtml(label)}`);
     return { ok: true, kind: "client-config", host: "" };
   }
   if (d.kind === "tt-toml") {
@@ -280,6 +271,7 @@ function closeModal() {
   setBusy(false);
   document.removeEventListener("keydown", onKey);
   const u = $("add-modal-url"); if (u) u.value = "";
+  lastConfigParse = { text: null, result: null };
   const n = $("add-modal-name"); if (n) { n.value = ""; delete n.dataset.touched; }
   credentialsProbe++;
   showOpenvpnCredentials(false);
@@ -345,7 +337,7 @@ export async function importAddInput(raw, userOverride = {}) {
     // AmneziaVPN key: it contains ready .conf / Xray config files. Non-portable
     // lines and unsupported protocols are shown by the caller, as with .conf.
     const { profiles, ignored, unsupported, name } = await parseAmneziaKey(decision.content, userOverride.name || "", userOverride);
-    const added = profiles.map(profile => addParsedProfile(profile));
+    const added = addParsedProfiles(profiles);
     return {
       type: profiles.length > 1 ? "list" : "config",
       message: t("add.msgAmnezia", { name }),
@@ -354,32 +346,14 @@ export async function importAddInput(raw, userOverride = {}) {
     };
   }
 
-  // A ready client config: we take only the servers from it. The nodes arrive already
-  // parsed — some of them (WireGuard) can't be turned into a link at all,
-  // so we store objects, not raw.
-  if (decision.kind === "client-config") {
-    const unreadable = unsupportedFormatMessage(decision.format);
-    if (unreadable) throw new Error(unreadable);
-    const { profiles, skipped } = parseConfigCached(decision.content);
-    if (profiles.length === 0) throw new Error(t("add.errNoConfigs"));
-    const added = profiles.map(profile => addParsedProfile(profile));
-    return {
-      type: "list",
-      message: skipped
-        ? t("add.msgListSkipped", { n: profiles.length, skipped })
-        : t("add.msgList", { n: profiles.length }),
-      source: { kind: "single", id: added[0].id },
-      skipped,
-    };
-  }
-
-  if (decision.kind === "list") {
-    // The skipped counter is taken the same way as for a subscription: the link list
-    // rejects entries by the same rules, and staying silent about them means
-    // showing "Imported 8 configs" where the user pasted 12.
-    const { profiles, skipped } = parseSubscriptionEntries(decision.content);
-    if (profiles.length === 0) throw new Error(t("add.errNoConfigs"));
-    const added = profiles.map(p => addProfileFromVless(p.raw));
+  // Both sources are already validated. Some profiles (e.g. WireGuard)
+  // cannot be represented by a share link.
+  if (decision.kind === "client-config" || decision.kind === "list") {
+    const { profiles, skipped } = decision.kind === "client-config"
+      ? parseConfigCached(decision.content)
+      : parseSubscriptionEntries(decision.content);
+    if (!profiles.length) throw new Error(emptyConfigMessage(decision.format) || t("add.errNoConfigs"));
+    const added = addParsedProfiles(profiles);
     // Deterministically activate the first profile of exactly this import.
     return {
       type: "list",
@@ -429,9 +403,10 @@ export async function importAddInput(raw, userOverride = {}) {
   // Some of the panel's servers aren't accepted by the core; they were already dropped during parsing —
   // we say so directly, otherwise the counter silently diverges from the link's contents.
   if (sub.skipped > 0) toast(t("subs.skippedNote", { n: sub.skipped }), "warn", 6000);
+  const message = t("add.msgSub", { name: sub.name, srv: tn("prof.srvN", sub.profiles.length) });
   return {
     type: "sub",
-    message: t("add.msgSub", { name: sub.name, srv: tn("prof.srvN", sub.profiles.length) }),
+    message: sub.format === "clash" ? `${message} · ${t("subs.clashServers")}` : message,
     source: { kind: "sub", id: sub.id },
     // Adding ≠ switching: only the user changes the active subscription.
     activate: false,

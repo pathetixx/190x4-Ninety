@@ -5,6 +5,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
+import { createHash } from "node:crypto";
 
 import {
   LICENSE_TXT_PATH,
@@ -18,6 +19,12 @@ const sources = readSources();
 const notices = readFileSync(NOTICES_PATH, "utf8");
 const licenseTxt = readFileSync(LICENSE_TXT_PATH, "utf8");
 const fix = "запусти node scripts/gen-notices.mjs";
+
+test("the bundled YAML parser matches the module documented in third-party notices", () => {
+  const module = readFileSync("src/vendor/js-yaml.mjs");
+  assert.ok(notices.includes(createHash("sha256").update(module).digest("hex")));
+  assert.match(readFileSync("src-tauri/licenses/js-yaml.txt", "utf8"), /Vitaly Puzrin/);
+});
 
 test("THIRD-PARTY-NOTICES.md совпадает с пинами и версиями DPI", () => {
   assert.equal(renderNotices(notices, sources), notices, fix);
