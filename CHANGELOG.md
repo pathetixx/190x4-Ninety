@@ -6,6 +6,44 @@ Every release, newest first — the same notes the app shows in its update windo
 
 Все релизы, свежие сверху — те же заметки, что приложение показывает в окне обновления.
 
+## v0.26.0 — 2026-12-21
+
+## English
+
+- You can now import servers from Clash YAML and JSON using a subscription link, a file or the clipboard.
+- Ninety keeps your DNS and routing settings when you import Clash servers.
+- Clash subscriptions refresh automatically and keep the last working server list if an update fails.
+- Ninety now asks for permission before downloading a subscription over unencrypted HTTP.
+- While the VPN is connected, subscription updates stay inside the tunnel even when you use bypass rules.
+- When refreshing subscriptions through the VPN, Ninety blocks redirects to other domains.
+- Ninety warns you when it skips servers that require unsupported TLS key checks.
+- Strict tunnel remembers the verified server for each subscription and keeps traffic blocked during reconnection until protection is confirmed.
+- OpenVPN profiles now need exactly one server address to work with Strict tunnel.
+- Restoring settings no longer replaces working profiles with older copies.
+- If profile recovery fails, Ninety keeps the backup without saving an extra unencrypted copy of your credentials.
+- Ninety now tells you if it can’t remove temporary VPN configuration files.
+- Portable hides your password as you type and asks you to enter a new password twice.
+- Portable can recover from an interrupted password change.
+- Portable checks each update file against the signed download before replacing app files.
+
+## Русский
+
+- Теперь можно импортировать серверы Clash в форматах YAML и JSON по ссылке на подписку, из файла или из буфера обмена.
+- При импорте серверов Clash Ninety сохраняет ваши настройки DNS и маршрутизации.
+- Подписки Clash обновляются автоматически, а при сбое сохраняется последний рабочий список серверов.
+- Ninety теперь запрашивает разрешение перед загрузкой подписки по незашифрованному HTTP.
+- При подключённом VPN подписки обновляются через туннель, даже если вы настроили правила обхода.
+- При обновлении подписок через VPN Ninety блокирует перенаправления на другие домены.
+- Ninety предупреждает, если пропускает серверы с неподдерживаемой проверкой ключа TLS.
+- «Строгий туннель» запоминает проверенный сервер для каждой подписки и при переподключении блокирует трафик до подтверждения защиты.
+- Для работы в режиме «Строгий туннель» в профиле OpenVPN теперь должен быть указан ровно один адрес сервера.
+- При восстановлении настроек рабочие профили больше не заменяются старыми копиями.
+- Если восстановить профили не удалось, Ninety сохраняет резервную копию и не создаёт лишнюю копию данных доступа в открытом виде.
+- Ninety теперь сообщает, если не удалось удалить временные файлы конфигурации VPN.
+- В Portable пароль скрыт при вводе, а новый пароль нужно ввести дважды.
+- Portable может восстановиться после прерванной смены пароля.
+- Перед заменой файлов приложения Portable сверяет каждый файл обновления с подписанным архивом.
+
 ## v0.25.0 — 2026-12-18
 
 ## English
