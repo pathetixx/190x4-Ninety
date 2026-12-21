@@ -1,6 +1,6 @@
 //! A prepared generation is invisible until the manifest is durably published.
 //! After publication every reader must finish the same generation or fail closed.
-use super::PORTABLE_SECRET_FILES;
+use super::{PreparedSecret, PORTABLE_SECRET_FILES};
 use blake2::{Blake2s256, Digest};
 use std::fs;
 use std::io::Write;
@@ -82,14 +82,14 @@ fn write_new(path: &Path, body: &[u8]) -> Result<(), String> {
         .map_err(io)
 }
 
-fn prepare(dir: &Path, staged: &[(PathBuf, Vec<u8>, Vec<u8>)]) -> Result<(), String> {
+fn prepare(dir: &Path, staged: &[PreparedSecret]) -> Result<(), String> {
     let stage = dir.join(STAGE);
     if staged.is_empty() || staged.len() > MAX_FILES {
         return Err("invalid portable generation".into());
     }
     fs::create_dir(&stage).map_err(io)?;
     let mut manifest = Manifest::new();
-    for (index, (path, _, body)) in staged.iter().enumerate() {
+    for (index, (path, body)) in staged.iter().enumerate() {
         let name = path
             .file_name()
             .and_then(|s| s.to_str())
@@ -98,7 +98,7 @@ fn prepare(dir: &Path, staged: &[(PathBuf, Vec<u8>, Vec<u8>)]) -> Result<(), Str
             return Err("invalid portable storage target".into());
         }
         write_new(&stage.join(format!("{index}.new")), body)?;
-        manifest.push((name.into(), Blake2s256::digest(body).into()));
+        manifest.push((name.into(), Blake2s256::digest(body.as_slice()).into()));
     }
     let data = serde_json::to_vec(&manifest).map_err(|e| e.to_string())?;
     write_new(&stage.join(PREPARING), &data)?;
@@ -186,8 +186,8 @@ pub(super) fn recover(dir: &Path) -> Result<(), String> {
     fs::remove_dir(stage).map_err(io)
 }
 
-pub(super) fn commit(staged: &[(PathBuf, Vec<u8>, Vec<u8>)]) -> Result<(), String> {
-    let Some((path, _, _)) = staged.first() else {
+pub(super) fn commit(staged: &[PreparedSecret]) -> Result<(), String> {
+    let Some((path, _)) = staged.first() else {
         return Ok(());
     };
     let dir = path.parent().ok_or("missing portable config directory")?;
@@ -204,6 +204,7 @@ pub(super) fn commit(staged: &[(PathBuf, Vec<u8>, Vec<u8>)]) -> Result<(), Strin
 #[cfg(test)]
 mod tests {
     use super::*;
+    use zeroize::Zeroizing;
 
     #[test]
     fn interrupted_generation_finishes_after_each_possible_rename() {
@@ -217,14 +218,14 @@ mod tests {
         let staged: Vec<_> = files
             .iter()
             .enumerate()
-            .map(|(i, name)| (root.join(name), vec![0], vec![i as u8 + 1]))
+            .map(|(i, name)| (root.join(name), Zeroizing::new(vec![i as u8 + 1])))
             .collect();
         for count in 0..=files.len() {
-            for (file, before, _) in &staged {
-                fs::write(file, before).unwrap();
+            for (file, _) in &staged {
+                fs::write(file, [0]).unwrap();
             }
             prepare(&root, &staged).unwrap();
-            for (i, (file, _, _)) in staged.iter().enumerate().take(count) {
+            for (i, (file, _)) in staged.iter().enumerate().take(count) {
                 crate::atomic_file::replace_file(
                     &root.join(STAGE).join(format!("{i}.new")),
                     file,
@@ -234,8 +235,8 @@ mod tests {
             }
             recover(&root).unwrap();
             recover(&root).unwrap();
-            for (file, _, after) in &staged {
-                assert_eq!(fs::read(file).unwrap(), *after);
+            for (file, after) in &staged {
+                assert_eq!(fs::read(file).unwrap(), after.as_slice());
             }
         }
         fs::remove_dir_all(root).unwrap();
@@ -251,7 +252,7 @@ mod tests {
         fs::write(stage.join("0.new"), [2]).unwrap();
         recover(&root).unwrap();
         assert_eq!(fs::read(&file).unwrap(), [1]);
-        prepare(&root, &[(file.clone(), vec![1], vec![2])]).unwrap();
+        prepare(&root, &[(file.clone(), Zeroizing::new(vec![2]))]).unwrap();
         fs::write(stage.join("0.new"), [0]).unwrap();
         assert!(recover(&root).is_err());
         assert_eq!(fs::read(&file).unwrap(), [1]);

@@ -172,29 +172,30 @@ fn verify_envelopes(files: Vec<PathBuf>, passphrase: &str) -> Result<(), String>
     Ok(())
 }
 
-fn commit_portable_secrets(
-    staged: Vec<(PathBuf, Vec<u8>, Vec<u8>)>,
-    label: &str,
-) -> Result<(), String> {
+type PreparedSecret = (PathBuf, Zeroizing<Vec<u8>>);
+
+fn commit_portable_secrets(staged: Vec<PreparedSecret>, label: &str) -> Result<(), String> {
     rekey::commit(&staged).map_err(|e| format!("{label}: {e}"))
 }
 
 /// Re-encrypting all containers under a new password.
 fn rekey_portable_secrets(current: &str, next: &str) -> Result<(), String> {
-    let mut staged: Vec<(PathBuf, Vec<u8>, Vec<u8>)> = Vec::new();
+    let mut staged = Vec::new();
     for path in portable_secret_files()? {
-        let bytes = std::fs::read(&path)
-            .map_err(|error| format!("could not read {}: {error}", path.display()))?;
+        let bytes = Zeroizing::new(
+            std::fs::read(&path)
+                .map_err(|error| format!("could not read portable container: {error}"))?,
+        );
         let plain = if is_portable_envelope(&bytes) {
             Zeroizing::new(unseal_portable(&bytes, current)?)
         } else if is_plaintext_json(&bytes) || is_temporary(&path) {
-            Zeroizing::new(bytes.clone())
+            bytes
         } else {
             // A DPAPI blob next to the portable storage isn't ours: we don't reissue
             // someone else's key and don't touch the file.
             continue;
         };
-        staged.push((path, bytes, seal_portable(&plain, next)?));
+        staged.push((path, Zeroizing::new(seal_portable(&plain, next)?)));
     }
     commit_portable_secrets(staged, "reissue portable secrets")
 }
@@ -211,16 +212,17 @@ fn rekey_portable_secrets(current: &str, next: &str) -> Result<(), String> {
 /// Already existing envelopes are left alone: their key is verified separately
 /// (`verify_portable_passphrase`), there is nothing to reissue.
 fn seal_plaintext_portable_secrets(passphrase: &str) -> Result<(), String> {
-    let mut staged: Vec<(PathBuf, Vec<u8>, Vec<u8>)> = Vec::new();
+    let mut staged = Vec::new();
     for path in portable_secret_files()? {
-        let bytes = std::fs::read(&path)
-            .map_err(|error| format!("could not read {}: {error}", path.display()))?;
+        let bytes = Zeroizing::new(
+            std::fs::read(&path)
+                .map_err(|error| format!("could not read portable container: {error}"))?,
+        );
         // Preserve even a partial temporary copy: it may be the only salvageable one.
         if is_portable_envelope(&bytes) || (!is_plaintext_json(&bytes) && !is_temporary(&path)) {
             continue;
         }
-        let plain = Zeroizing::new(bytes.clone());
-        staged.push((path, bytes, seal_portable(&plain, passphrase)?));
+        staged.push((path, Zeroizing::new(seal_portable(&bytes, passphrase)?)));
     }
     commit_portable_secrets(staged, "move portable secrets under a password")
 }
@@ -229,15 +231,17 @@ fn seal_plaintext_portable_secrets(passphrase: &str) -> Result<(), String> {
 /// transaction. Simply forgetting the key isn't possible — the files would stay encrypted, and
 /// on the next launch there would be nothing to open them with except the same password.
 fn unseal_portable_secrets(current: &str) -> Result<(), String> {
-    let mut staged: Vec<(PathBuf, Vec<u8>, Vec<u8>)> = Vec::new();
+    let mut staged = Vec::new();
     for path in portable_secret_files()? {
-        let bytes = std::fs::read(&path)
-            .map_err(|error| format!("could not read {}: {error}", path.display()))?;
+        let bytes = Zeroizing::new(
+            std::fs::read(&path)
+                .map_err(|error| format!("could not read portable container: {error}"))?,
+        );
         if !is_portable_envelope(&bytes) {
             continue;
         }
         let plain = unseal_portable(&bytes, current)?;
-        staged.push((path, bytes, plain));
+        staged.push((path, Zeroizing::new(plain)));
     }
     commit_portable_secrets(staged, "remove the portable password")
 }
@@ -660,7 +664,7 @@ mod tests {
         std::fs::write(&plain, legacy).unwrap();
 
         let sealed = seal_portable(legacy, "correct horse battery staple").unwrap();
-        let staged = vec![(plain.clone(), legacy.to_vec(), sealed)];
+        let staged = vec![(plain.clone(), Zeroizing::new(sealed))];
         commit_portable_secrets(staged, "test seal").unwrap();
 
         let stored = std::fs::read(&plain).unwrap();
@@ -716,19 +720,19 @@ mod tests {
     // A partially applied key would mean some containers open with
     // the old password, some with the new one, and neither opens everything.
     #[test]
-    fn a_failed_write_rolls_every_replaced_container_back() {
+    fn preparation_failure_preserves_every_original_container() {
         let root = scratch_dir("secret-commit");
         let first = root.join("state-backup.json");
         let original = br#"{"a":1}"#;
         std::fs::write(&first, original).unwrap();
         // The second target is a DIRECTORY: writing to it will certainly fail,
-        // and the commit must return the first file to its original bytes.
+        // and preparation must leave the first file untouched.
         let blocked = root.join("profile-store.v1");
         std::fs::create_dir_all(&blocked).unwrap();
 
         let staged = vec![
-            (first.clone(), original.to_vec(), b"sealed-one".to_vec()),
-            (blocked, Vec::new(), b"sealed-two".to_vec()),
+            (first.clone(), Zeroizing::new(b"sealed-one".to_vec())),
+            (blocked, Zeroizing::new(b"sealed-two".to_vec())),
         ];
         assert!(commit_portable_secrets(staged, "test commit").is_err());
         assert_eq!(std::fs::read(&first).unwrap(), original);
