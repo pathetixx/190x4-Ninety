@@ -521,9 +521,10 @@ async function fetchOnRoute(request, route, allowRequest) {
 }
 
 // The HWID goes only to subscriptions for which the user enabled it.
-async function fetchInfo(url, { hwid = false, scopedHwid = false, format = null, allowRequest, route }) {
+async function fetchInfo(url, { hwid = false, scopedHwid = false, format = null, allowRequest, route, httpApproved }) {
   const headers = hwid ? await hwidHeaders({ scoped: scopedHwid }) : null;
   const extra = format ? { format } : {};
+  if (httpApproved) extra.httpApproved = true;
   const info = await fetchOnRoute({ url, hwid: headers, ...extra }, route, allowRequest);
   if (info.status >= 400) {
     const err = new Error(`HTTP ${info.status}`);
@@ -664,11 +665,28 @@ async function fetchRemoteSubscription(url, { viaTunnel, allowDirect, ...options
   return { info, parsed, xrayJson: checked };
 }
 
+// Bind consent to the complete URL without storing another copy of its token.
+async function httpConsent(url, saved, confirmHttp) {
+  const panel = new URL(url);
+  if (panel.protocol === "https:") return null;
+  if (panel.protocol !== "http:") throw new Error(t("subs.needHttpUrl"));
+  const bytes = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(url));
+  const approval = Array.from(new Uint8Array(bytes), x => x.toString(16).padStart(2, "0")).join("");
+  if (saved !== approval && (!confirmHttp || await confirmHttp({
+    title: panel.host, message: t("add.httpWarn"), danger: true,
+  }) !== true)) {
+    const error = new Error(t("add.httpWarn"));
+    error.code = "http_consent_required";
+    throw error;
+  }
+  return approval;
+}
+
 /**
  * Creates a new subscription by URL: pulls, parses, saves.
  * @returns {object} subscription record
  */
-export async function addSubscriptionFromUrl(url, customName = "", intervalHoursOverride = null, { hwid = false } = {}) {
+export async function addSubscriptionFromUrl(url, customName = "", intervalHoursOverride = null, { hwid = false, confirmHttp } = {}) {
   const u = String(url || "").trim();
   if (!/^https?:\/\//i.test(u)) throw new Error(t("subs.needHttpUrl"));
 
@@ -683,7 +701,8 @@ export async function addSubscriptionFromUrl(url, customName = "", intervalHours
   }
 
   // A new subscription immediately uses the provider HWID scheme (see hwid.js).
-  const { info, parsed, xrayJson } = await fetchRemoteSubscription(u, { hwid, scopedHwid: true });
+  const httpApproval = /^https:\/\//i.test(u) ? null : await httpConsent(u, null, confirmHttp);
+  const { info, parsed, xrayJson } = await fetchRemoteSubscription(u, { hwid, scopedHwid: true, httpApproved: !!httpApproval });
   const { profiles, received, skipped, format } = parsed;
   if (profiles.length === 0) {
     const err = new Error(emptyConfigMessage(format) || t("subs.noVless"));
@@ -700,6 +719,7 @@ export async function addSubscriptionFromUrl(url, customName = "", intervalHours
   const sub = {
     id,
     url: u,
+    ...(httpApproval ? { httpApproval } : {}),
     name: customName || info.profile_title || hostnameOf(u) || t("subs.subFallback"),
     lastUpdate: Date.now(),
     expire: info.expire ?? null,
@@ -735,13 +755,14 @@ export async function addSubscriptionFromUrl(url, customName = "", intervalHours
 /**
  * Updates an existing subscription.
  */
-export async function refreshSubscription(id, { allowRequest, viaTunnel, allowDirect } = {}) {
+export async function refreshSubscription(id, { allowRequest, viaTunnel, allowDirect, confirmHttp } = {}) {
   const cur = loadSubscriptions().find(s => s.id === id);
   if (!cur) throw new Error(t("subs.notFound"));
 
+  const httpApproval = /^https:\/\//i.test(cur.url) ? null : await httpConsent(cur.url, cur.httpApproval, confirmHttp);
   const { info, parsed, xrayJson } = await fetchRemoteSubscription(
     cur.url,
-    { hwid: !!cur.hwid, scopedHwid: subscriptionUsesScopedHwid(cur), allowRequest, viaTunnel, allowDirect },
+    { httpApproved: !!httpApproval, hwid: !!cur.hwid, scopedHwid: subscriptionUsesScopedHwid(cur), allowRequest, viaTunnel, allowDirect },
     cur.xrayJson,
   );
   // A late response from a previous session must not replace the live list.
@@ -772,7 +793,9 @@ export async function refreshSubscription(id, { allowRequest, viaTunnel, allowDi
   const idx = list.findIndex(s => s.id === id);
   if (idx < 0) throw new Error(t("subs.notFound"));
   const fresh = list[idx];
+  if (fresh.url !== cur.url) throw new Error(t("subs.notFound"));
   const merged = mergeSubscriptionRefresh(fresh, info, profiles, skipped);
+  if (httpApproval) merged.httpApproval = httpApproval;
   if (xrayJson) merged.xrayJson = xrayJson;
   list[idx] = merged;
   const saved = await saveSubscriptions(list, { quietTooLarge: true });

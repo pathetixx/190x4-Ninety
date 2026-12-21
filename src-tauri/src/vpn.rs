@@ -3051,26 +3051,6 @@ async fn wait_start_delay(
     }
 }
 
-// Erases bridge configs (naive-*.json, trusttunnel-*.toml) from the writable config dir.
-// They hold node credentials (user:pass) — we don't keep them on disk longer than the session.
-// singbox-current.json/xray-current.json are NOT touched: that's normal for clients, and
-// they are overwritten on the next start.
-fn purge_bridge_configs(app: &AppHandle) {
-    let Ok(dir) = crate::app_paths::config_dir(app) else {
-        return;
-    };
-    let Ok(entries) = std::fs::read_dir(&dir) else {
-        return;
-    };
-    for e in entries.flatten() {
-        let name = e.file_name();
-        let name = name.to_string_lossy();
-        if is_bridge_config_name(&name) {
-            let _ = std::fs::remove_file(e.path());
-        }
-    }
-}
-
 fn is_bridge_config_name(name: &str) -> bool {
     (name.starts_with("naive-") && name.ends_with(".json"))
         || (name.starts_with("trusttunnel-") && name.ends_with(".toml"))
@@ -3080,32 +3060,54 @@ fn is_runtime_config_name(name: &str) -> bool {
     matches!(name, "singbox-current.json" | "xray-current.json") || is_bridge_config_name(name)
 }
 
-pub fn purge_stale_runtime_configs(app: &AppHandle) {
-    let Ok(dir) = crate::app_paths::config_dir(app) else {
-        return;
+fn purge_runtime_configs_in(dir: &Path) -> bool {
+    let entries = match std::fs::read_dir(dir) {
+        Ok(entries) => entries,
+        Err(error) => return error.kind() == std::io::ErrorKind::NotFound,
     };
-    let Ok(entries) = std::fs::read_dir(&dir) else {
-        return;
-    };
-    for e in entries.flatten() {
-        let name = e.file_name();
-        let name = name.to_string_lossy();
-        if is_runtime_config_name(&name) {
-            let _ = std::fs::remove_file(e.path());
+    let mut complete = true;
+    for entry in entries {
+        let Ok(entry) = entry else {
+            complete = false;
+            continue;
+        };
+        if is_runtime_config_name(&entry.file_name().to_string_lossy()) {
+            if let Err(error) = std::fs::remove_file(entry.path()) {
+                complete &= error.kind() == std::io::ErrorKind::NotFound;
+            }
         }
+    }
+    complete
+}
+
+fn purge_runtime_configs(app: &AppHandle) -> bool {
+    crate::app_paths::config_dir(app).is_ok_and(|dir| purge_runtime_configs_in(&dir))
+}
+
+pub fn purge_stale_runtime_configs(app: &AppHandle) {
+    if !purge_runtime_configs(app) {
+        append_runtime_diagnostic_at(
+            app,
+            DiagnosticLevel::Warn,
+            "runtime_cleanup configs_removed=false",
+        );
     }
 }
 
-// Erases singbox-current.json / xray-current.json from the writable config dir. They hold
-// node UUIDs/passwords and (with WARP active) the private WG key — there is no reason to keep them on disk
-// longer than the session: the next start will overwrite the files anyway.
-fn purge_current_configs(app: &AppHandle) {
-    let Ok(dir) = crate::app_paths::config_dir(app) else {
-        return;
-    };
-    for name in ["singbox-current.json", "xray-current.json"] {
-        let _ = std::fs::remove_file(dir.join(name));
+async fn purge_runtime_configs_with_retry(app: &AppHandle) -> bool {
+    for delay_ms in [0, 60, 180, 400] {
+        if delay_ms != 0 {
+            tokio::time::sleep(std::time::Duration::from_millis(delay_ms)).await;
+        }
+        let app = app.clone();
+        if tauri::async_runtime::spawn_blocking(move || purge_runtime_configs(&app))
+            .await
+            .unwrap_or(false)
+        {
+            return true;
+        }
     }
+    false
 }
 
 // Resets the engine death flags. Without this the cause of the last death would live until
@@ -3122,6 +3124,7 @@ pub struct StopResult {
     singbox: &'static str,
     xray: &'static str,
     sidecars: &'static str,
+    configs_removed: bool,
     ports_released: bool,
     remaining_ports: Vec<u16>,
     processes_exited: bool,
@@ -3236,9 +3239,8 @@ async fn stop_singbox_inner(app: &AppHandle, state: &SingboxState) -> Result<Sto
     let confirmed_at = std::time::Instant::now();
     let proxy_confirmed = !proxy_was_owned || proxy_ok;
     let cleanup_confirmed = processes_exited && ports_released && proxy_confirmed;
+    let configs_removed = processes_exited && purge_runtime_configs_with_retry(app).await;
     if cleanup_confirmed {
-        purge_bridge_configs(app);
-        purge_current_configs(app);
         clear_death_flags(state);
         state.unconfirmed_exits.store(0, Ordering::SeqCst);
         *state.runtime.lock_recover() = None;
@@ -3253,6 +3255,7 @@ async fn stop_singbox_inner(app: &AppHandle, state: &SingboxState) -> Result<Sto
         });
     }
     Ok(StopResult {
+        configs_removed,
         singbox: if !had_singbox {
             "already_stopped"
         } else if singbox_exited {
@@ -3440,19 +3443,22 @@ fn log_stop_result(
     // ports are still ours. In the log it must fall into the warnings
     // filter rather than get lost among regular stop lines.
     let level = match result {
-        Ok(stop) if stop.processes_exited && stop.ports_released => DiagnosticLevel::Info,
+        Ok(stop) if stop.processes_exited && stop.ports_released && stop.configs_removed => {
+            DiagnosticLevel::Info
+        }
         _ => DiagnosticLevel::Warn,
     };
     let line = match result {
         Ok(stop) => format!(
             "runtime_stop kind={kind:?} generation={generation} singbox={} xray={} sidecars={} \
-             processes_exited={} ports_released={} remaining_ports={:?} pending_exit_events={} \
+             processes_exited={} ports_released={} configs_removed={} remaining_ports={:?} pending_exit_events={} \
              unconfirmed_monitor_exits={} system_proxy={} kill_ms={} proxy_ms={} confirm_ms={} total_ms={}",
             stop.singbox,
             stop.xray,
             stop.sidecars,
             stop.processes_exited,
             stop.ports_released,
+            stop.configs_removed,
             stop.remaining_ports,
             stop.pending_exit_events,
             stop.unconfirmed_monitor_exits,
@@ -3874,8 +3880,7 @@ pub fn force_cleanup(app: &AppHandle, state: &SingboxState) {
     }
     kill_xray(state);
     kill_sidecars(state);
-    purge_bridge_configs(app);
-    purge_current_configs(app);
+    purge_stale_runtime_configs(app);
     clear_death_flags(state);
     // The last line of defense before exit. The error must not be swallowed here: if
     // the proxy wasn't removed, after closing Ninety the user has no internet in
@@ -4441,6 +4446,39 @@ mod tests {
             MAX_SIDECAR_LOG_FILES - fresh.len()
         );
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn runtime_config_cleanup_reports_failed_deletions_and_allows_retry() {
+        let dir = std::env::temp_dir().join(format!("ninety-cleanup-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let held = dir.join("singbox-current.json");
+        let other = dir.join("keep.txt");
+        std::fs::create_dir_all(&held).unwrap();
+        std::fs::write(&other, []).unwrap();
+        std::fs::write(dir.join("naive-31110.json"), []).unwrap();
+        assert!(!purge_runtime_configs_in(&dir));
+        assert!(!dir.join("naive-31110.json").exists());
+        assert!(!purge_runtime_configs_in(&other));
+        std::fs::remove_dir(&held).unwrap();
+        std::fs::write(&held, []).unwrap();
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::OpenOptionsExt;
+            let file = std::fs::OpenOptions::new()
+                .read(true)
+                .share_mode(0)
+                .open(&held)
+                .unwrap();
+            assert!(!purge_runtime_configs_in(&dir));
+            drop(file);
+        }
+        assert!(purge_runtime_configs_in(&dir));
+        assert!(!held.exists());
+        assert!(other.exists());
+        std::fs::remove_file(other).unwrap();
+        std::fs::remove_dir(&dir).unwrap();
+        assert!(purge_runtime_configs_in(&dir));
     }
 
     #[test]

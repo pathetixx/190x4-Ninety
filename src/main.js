@@ -1174,7 +1174,9 @@ async function shutdownCore({ finalize = true, preserveKillSwitch = false, opera
   catch (e) { console.warn("stop failed", e); }
   if (result?.timings) console.info("runtime shutdown timings", result.timings);
   const componentFailed = result && [result.singbox, result.xray, result.sidecars].includes("failed");
+  if (result?.configsRemoved === false) toast(t("settings.general.configCleanupFailed"), "error", 9000);
   const stopped = !!result && !componentFailed && result.portsReleased !== false
+    && result.configsRemoved !== false
     && result.processesExited !== false
     && result.systemProxy !== "failed";
   if (!stopped) {
@@ -2715,6 +2717,7 @@ function openSubscriptionMenu(anchor, id, opts) {
       try {
         options = await prepareManualRefresh(subscriptionConnection);
         if (!options) return;
+        options = { ...options, confirmHttp: openConfirmModal };
         toast(t("subs.refreshing"), "info", 0, { group, connecting: true });
         // A manual update is also a "try again": we lift the quarantine,
         // otherwise a server disabled after a core refusal can't be brought back by anything except

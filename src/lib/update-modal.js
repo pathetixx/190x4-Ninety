@@ -450,7 +450,7 @@ export function openUpdateModal(update, opts = {}) {
         } catch {}
         runtimeStopAttempted = true;
         const result = await invoke("stop_singbox");
-        if (!result || result.portsReleased === false
+        if (!result || result.configsRemoved === false || result.portsReleased === false
           || result.processesExited === false
           || [result.singbox, result.xray, result.sidecars].includes("failed")
           || result.systemProxy === "failed") {

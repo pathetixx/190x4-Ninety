@@ -294,40 +294,25 @@ fn host_literal_ip(host: &str) -> Option<IpAddr> {
         .ok()
 }
 
-const PROXIED_REDIRECT_LOOKUP_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(3);
-
-// A redirect through the tunnel to ANOTHER host. sing-box resolves the name there, and
-// a direct route (region, the "Direct" rule) led "x.example.ru →
-// 192.168.1.1" to the router or a service on this PC, and the redirect host is chosen by
-// the subscription server, not the user. Such a name is checked with local DNS. If
-// it didn't resolve locally, the tunnel decides: the subscription is pulled through it
-// precisely because of DNS blocking.
-async fn reject_private_proxied_redirect(url: &reqwest::Url) -> Result<(), String> {
-    let (Some(host), Some(port)) = (url.host_str(), url.port_or_known_default()) else {
-        return Ok(());
-    };
-    if host_literal_ip(host).is_some() {
-        return Ok(()); // the literal has already been checked by reject_forbidden_literal
+// A system DNS answer neither proves what the proxy will dial nor keeps a
+// mirror's name private. Only the original hostname and public IPs are trusted.
+fn validate_proxied_target(origin: &reqwest::Url, target: &reqwest::Url) -> Result<(), String> {
+    reject_forbidden_literal(target)?;
+    if !same_host(origin, target) && target.host_str().and_then(host_literal_ip).is_none() {
+        return Err(i18n_error("subs.err.redirectInvalid"));
     }
-    let answer = tokio::time::timeout(PROXIED_REDIRECT_LOOKUP_TIMEOUT, lookup_host((host, port)))
-        .await
-        .ok()
-        .and_then(Result::ok)
-        .map(|addresses| addresses.collect::<Vec<_>>());
-    proxied_redirect_verdict(answer.as_deref())
+    Ok(())
 }
 
-fn proxied_redirect_verdict(answer: Option<&[SocketAddr]>) -> Result<(), String> {
-    match answer {
-        Some(addresses)
-            if addresses
-                .iter()
-                .any(|address| is_forbidden_target_ip(address.ip())) =>
-        {
-            Err(i18n_error("subs.err.redirectPrivate"))
-        }
-        _ => Ok(()),
+fn approved_subscription_url(
+    raw: &str,
+    http_approved: Option<bool>,
+) -> Result<reqwest::Url, String> {
+    let url = parse_subscription_url(raw)?;
+    if url.scheme() == "http" && http_approved != Some(true) {
+        return Err(i18n_error("add.httpWarn"));
     }
+    Ok(url)
 }
 
 /// User-Agent of the subscription request. Panels choose the response format based on it:
@@ -381,6 +366,18 @@ fn make_client(
         builder = builder.resolve_to_addrs(&target.host, &target.addresses);
     }
     if let Some(proxy) = proxy {
+        let local = reqwest::Url::parse(proxy).map_err(|_| i18n_error("subs.err.invalidProxy"))?;
+        if local.scheme() != "http"
+            || local.port().is_none()
+            || !local
+                .host_str()
+                .and_then(host_literal_ip)
+                .is_some_and(|ip| ip.is_loopback())
+            || !local.username().is_empty()
+            || local.password().is_some()
+        {
+            return Err(i18n_error("subs.err.invalidProxy"));
+        }
         let configured =
             reqwest::Proxy::all(proxy).map_err(|_| i18n_error("subs.err.invalidProxy"))?;
         builder = builder.proxy(configured);
@@ -422,7 +419,7 @@ fn checked_redirect(current: &reqwest::Url, location: &str) -> Result<reqwest::U
         .join(location)
         .map_err(|_| i18n_error("subs.err.redirectInvalid"))?;
     parse_subscription_url(next.as_str())?;
-    if current.scheme() == "https" && next.scheme() == "http" {
+    if next.scheme() == "http" && next.origin() != current.origin() {
         return Err(i18n_error("subs.err.redirectDowngrade"));
     }
     Ok(next)
@@ -503,7 +500,9 @@ pub async fn fetch_subscription(
     proxy: Option<String>,
     hwid: Option<HwidHeaders>,
     format: Option<String>,
+    http_approved: Option<bool>,
 ) -> Result<SubscriptionInfo, String> {
+    let url = approved_subscription_url(&url, http_approved)?;
     tokio::time::timeout(
         FETCH_TOTAL_TIMEOUT,
         fetch_subscription_once(url, proxy, hwid, format),
@@ -513,13 +512,13 @@ pub async fn fetch_subscription(
 }
 
 async fn fetch_subscription_once(
-    url: String,
+    url: reqwest::Url,
     proxy: Option<String>,
     hwid: Option<HwidHeaders>,
     format: Option<String>,
 ) -> Result<SubscriptionInfo, String> {
     let user_agent = user_agent_for(format.as_deref());
-    let mut current = parse_subscription_url(&url)?;
+    let mut current = url;
     let origin = current.clone();
     let proxy = proxy
         .as_deref()
@@ -537,10 +536,7 @@ async fn fetch_subscription_once(
         // name resolution to the tunnel and doesn't touch local DNS at all.
         let target = match proxy {
             Some(_) => {
-                reject_forbidden_literal(&current)?;
-                if !same_host(&origin, &current) {
-                    reject_private_proxied_redirect(&current).await?;
-                }
+                validate_proxied_target(&origin, &current)?;
                 None
             }
             None => Some(resolve_public_target(&current).await?),
@@ -792,21 +788,28 @@ mod tests {
         assert_eq!(host_literal_ip("panel.example"), None);
     }
 
-    // A redirect through the tunnel to a foreign host is checked with local DNS.
-    // Not resolving locally is no reason to fail the update: that's the whole point of
-    // loading through the tunnel.
     #[test]
-    fn proxied_cross_host_redirect_into_a_private_network_is_refused() {
-        let private = [SocketAddr::from(([192, 168, 1, 1], 80))];
-        assert!(proxied_redirect_verdict(Some(private.as_slice())).is_err());
-        let mixed = [
-            SocketAddr::from(([1, 1, 1, 1], 443)),
-            SocketAddr::from(([127, 0, 0, 1], 443)),
-        ];
-        assert!(proxied_redirect_verdict(Some(mixed.as_slice())).is_err());
-        let public = [SocketAddr::from(([1, 1, 1, 1], 443))];
-        assert!(proxied_redirect_verdict(Some(public.as_slice())).is_ok());
-        assert!(proxied_redirect_verdict(None).is_ok());
+    fn proxied_redirects_require_no_system_dns_and_reject_unverified_mirrors() {
+        let origin = reqwest::Url::parse("https://panel.example/sub").unwrap();
+        for host in ["mirror.example", "127.0.0.1", "[::1]", "192.168.1.1"] {
+            let target = reqwest::Url::parse(&format!("https://{host}/next")).unwrap();
+            assert!(validate_proxied_target(&origin, &target).is_err());
+        }
+        for host in ["panel.example", "1.1.1.1"] {
+            let target = reqwest::Url::parse(&format!("https://{host}/next")).unwrap();
+            assert!(validate_proxied_target(&origin, &target).is_ok());
+        }
+    }
+
+    #[test]
+    fn plaintext_http_requires_source_consent_before_any_io() {
+        let raw = "http://panel.example/sub";
+        for consent in [None, Some(false)] {
+            assert!(approved_subscription_url(raw, consent).is_err());
+        }
+        let url = approved_subscription_url(raw, Some(true)).unwrap();
+        assert!(checked_redirect(&url, "http://mirror.example/next").is_err());
+        assert!(checked_redirect(&url, "https://panel.example/next").is_ok());
     }
 
     #[test]

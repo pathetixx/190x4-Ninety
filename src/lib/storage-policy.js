@@ -178,8 +178,9 @@ export function clearProfileStorage({ includeOptions = false } = {}) {
   for (const key of keys) {
     try {
       localStorage.removeItem(key);
-      removed.push(key);
+      if (localStorage.getItem(key) == null) removed.push(key);
     } catch {}
   }
+  if (removed.length !== keys.length) throw new Error("WebView profile cleanup incomplete");
   return removed;
 }

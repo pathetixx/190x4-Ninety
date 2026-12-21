@@ -85,6 +85,30 @@ function panel({ json = JSON_BODY, links = LINKS } = {}) {
   return calls;
 }
 
+test("HTTP требует согласия до первого запроса и привязывает его к точному адресу", async () => {
+  globalThis.localStorage = makeStorage();
+  const url = "http://panel.example/sub";
+  const calls = panel();
+  const decline = async ({ title }) => {
+    assert.equal(title, "panel.example");
+    return false;
+  };
+  await assert.rejects(addSubscriptionFromUrl(url, "", null, { hwid: true, confirmHttp: decline }),
+    { code: "http_consent_required" });
+  await saveSubscriptions([{ id: "legacy", url, profiles: [] }]);
+  await assert.rejects(refreshSubscription("legacy"), { code: "http_consent_required" });
+  assert.equal(calls.length, 0);
+  await refreshSubscription("legacy", { confirmHttp: async () => true });
+  assert.ok(calls.length > 0);
+  calls.length = 0;
+  await refreshSubscription("legacy");
+  assert.ok(calls.length > 0);
+  await saveSubscriptions(loadSubscriptions().map(s => ({ ...s, url: url + "/changed" })));
+  calls.length = 0;
+  await assert.rejects(refreshSubscription("legacy"), { code: "http_consent_required" });
+  assert.equal(calls.length, 0);
+});
+
 async function jsonSubscription(url) {
   globalThis.localStorage = makeStorage();
   panel();
