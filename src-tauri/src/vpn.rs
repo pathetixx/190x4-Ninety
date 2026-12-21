@@ -524,6 +524,7 @@ pub(crate) struct ProbeProxyEndpoint {
 pub(crate) struct RuntimeEndpoints {
     pub(crate) control: ControlEndpoint,
     pub(crate) probe_proxy: Option<ProbeProxyEndpoint>,
+    subscription_proxy: Option<ProbeProxyEndpoint>,
 }
 
 #[derive(Clone)]
@@ -715,6 +716,19 @@ fn harden_config(raw: &str, cache_path: Option<&Path>) -> String {
         Ok(v) => v,
         Err(_) => return raw.to_string(),
     };
+    // A distinct listener prevents subscription fetches from inheriting bypass rules.
+    // If allocation fails, metadata validation rejects port zero before launch.
+    if let Some(inbounds) = v.get_mut("inbounds").and_then(|items| items.as_array_mut()) {
+        for inbound in inbounds {
+            if inbound["tag"] == "probe-in" && inbound["listen_port"] == 0 {
+                if let Ok(addr) = std::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0))
+                    .and_then(|listener| listener.local_addr())
+                {
+                    inbound["listen_port"] = addr.port().into();
+                }
+            }
+        }
+    }
     if let Some(api) = v
         .get_mut("experimental")
         .and_then(|e| e.get_mut("clash_api"))
@@ -1416,6 +1430,7 @@ pub struct RuntimeSnapshot {
     pinned_node_tag: Option<String>,
     control_endpoint: Option<ControlEndpoint>,
     probe_proxy_endpoint: Option<ProbeProxyEndpoint>,
+    subscription_proxy_endpoint: Option<ProbeProxyEndpoint>,
     listener_ready: bool,
     clash_port: u16,
     clash_ready: bool,
@@ -1495,20 +1510,14 @@ fn runtime_endpoints_from_value(value: &serde_json::Value) -> Result<RuntimeEndp
         return Err("Clash control endpoint must be loopback".into());
     }
 
-    let selected = value
-        .get("inbounds")
-        .and_then(|v| v.as_array())
-        .and_then(|inbounds| {
-            inbounds
-                .iter()
-                .find(|inbound| inbound.get("tag").and_then(|v| v.as_str()) == Some("probe-in"))
-                .or_else(|| {
-                    inbounds.iter().find(|inbound| {
-                        inbound.get("tag").and_then(|v| v.as_str()) == Some("mixed-in")
-                    })
-                })
-        });
-    let probe_proxy = if let Some(inbound) = selected {
+    let listener = |tag: &str| -> Result<Option<ProbeProxyEndpoint>, String> {
+        let Some(inbound) = value
+            .get("inbounds")
+            .and_then(|v| v.as_array())
+            .and_then(|inbounds| inbounds.iter().find(|item| item["tag"] == tag))
+        else {
+            return Ok(None);
+        };
         if !matches!(
             inbound.get("type").and_then(|v| v.as_str()),
             Some("mixed") | Some("http")
@@ -1525,6 +1534,9 @@ fn runtime_endpoints_from_value(value: &serde_json::Value) -> Result<RuntimeEndp
             .and_then(|port| u16::try_from(port).ok())
             .ok_or_else(|| "probe inbound listen port is invalid".to_string())?;
         let address = parse_endpoint_address(listen, Some(listen_port), "probe endpoint")?;
+        if tag == "probe-in" && !address.ip().is_loopback() {
+            return Err("subscription listener must be loopback".into());
+        }
         if !(address.ip().is_loopback() || address.ip().is_unspecified()) {
             return Err("probe endpoint must be loopback or unspecified".into());
         }
@@ -1542,14 +1554,17 @@ fn runtime_endpoints_from_value(value: &serde_json::Value) -> Result<RuntimeEndp
         } else {
             address
         };
-        Some(ProbeProxyEndpoint { address })
-    } else {
-        None
+        Ok(Some(ProbeProxyEndpoint { address }))
     };
-
+    let subscription_proxy = listener("probe-in")?;
+    let mixed = listener("mixed-in")?;
+    if mixed.is_some() && mixed == subscription_proxy {
+        return Err("subscription and system listeners must be distinct".into());
+    }
     Ok(RuntimeEndpoints {
         control: ControlEndpoint { address: control },
-        probe_proxy,
+        probe_proxy: mixed.or_else(|| subscription_proxy.clone()),
+        subscription_proxy,
     })
 }
 
@@ -1902,6 +1917,9 @@ pub(crate) fn runtime_snapshot_value(
         probe_proxy_endpoint: record
             .as_ref()
             .and_then(|r| r.endpoints.probe_proxy.clone()),
+        subscription_proxy_endpoint: record
+            .as_ref()
+            .and_then(|r| r.endpoints.subscription_proxy.clone()),
         listener_ready,
         clash_port: record.as_ref().map(|r| r.clash_port).unwrap_or(0),
         clash_ready: running && record.as_ref().is_some_and(|r| r.clash_ready),
@@ -2157,9 +2175,9 @@ fn runtime_identity_matches(
         })
 }
 
-fn verified_runtime_ready(app: &AppHandle) -> RuntimeDataplaneVerification {
-    match release_transition_barrier(app) {
-        Ok(()) => RuntimeDataplaneVerification::Ready,
+fn verified_runtime_ready(app: &AppHandle, generation: u64) -> RuntimeDataplaneVerification {
+    match release_transition_barrier(app, generation) {
+        Ok(_) => RuntimeDataplaneVerification::Ready,
         Err(_) => RuntimeDataplaneVerification::Unverified {
             reason: "transition_barrier_preserved".into(),
         },
@@ -2364,22 +2382,7 @@ async fn verify_runtime_dataplane_unlogged(
         .as_ref()
         .is_some_and(|runtime| runtime.strict_privacy);
     if strict_privacy {
-        // `is_active` is also true when only the transitional barrier is alive.
-        // It may be removed only on top of an assembled user policy —
-        // the same condition as in release_runtime_transition_barrier.
-        let wfp_ready = app
-            .try_state::<crate::killswitch::KillSwitchState>()
-            .is_some_and(|kill_switch| {
-                crate::killswitch::policy_lease_active(&kill_switch)
-                    && crate::killswitch::is_active(&kill_switch)
-            });
-        return if wfp_ready {
-            verified_runtime_ready(app)
-        } else {
-            RuntimeDataplaneVerification::Unverified {
-                reason: "wfp_policy_unconfirmed".into(),
-            }
-        };
+        return verified_runtime_ready(app, expected_generation);
     }
 
     let permit = match state
@@ -2429,7 +2432,7 @@ async fn verify_runtime_dataplane_unlogged(
         match result {
             Ok(result) if result.ok => {
                 log_verification_evidence(app, state, result.error.as_deref());
-                return verified_runtime_ready(app);
+                return verified_runtime_ready(app, expected_generation);
             }
             Ok(_) if round == 0 => {
                 tokio::time::sleep(std::time::Duration::from_secs(1)).await;
@@ -2622,6 +2625,15 @@ async fn start_singbox_inner(
     if let Err(e) = wait_probe_listener_ready(probe_endpoint.as_ref(), state, start_epoch).await {
         abort_started_runtime_scoped(state, PortDebt::Unproven).await;
         return Err(e);
+    }
+    if endpoints.subscription_proxy != probe_endpoint {
+        if let Err(e) =
+            wait_probe_listener_ready(endpoints.subscription_proxy.as_ref(), state, start_epoch)
+                .await
+        {
+            abort_started_runtime_scoped(state, PortDebt::Unproven).await;
+            return Err(e);
+        }
     }
     ensure_operation_current(&app, state, operation_token).await?;
     *state.runtime.lock_recover() = Some(RuntimeRecord {
@@ -3488,40 +3500,48 @@ fn native_transition_barrier(app: &AppHandle) -> Result<bool, String> {
     if !transition_barrier_required(strict_tunnel, crate::killswitch::is_active(&kill_switch)) {
         return Ok(false);
     }
-    crate::killswitch::transition_arm(&kill_switch, strict_tunnel)?;
+    let generation = app
+        .state::<SingboxState>()
+        .process_generation
+        .load(Ordering::SeqCst);
+    crate::killswitch::transition_arm(&kill_switch, strict_tunnel, generation)?;
     if !crate::killswitch::transition_active(&kill_switch) {
         return Err("transition barrier was not confirmed active".into());
     }
     Ok(true)
 }
 
-pub(crate) fn release_transition_barrier(app: &AppHandle) -> Result<(), String> {
+fn release_transition_barrier(app: &AppHandle, expected_generation: u64) -> Result<bool, String> {
     let kill_switch = app
         .try_state::<crate::killswitch::KillSwitchState>()
         .ok_or("kill switch state unavailable for transition barrier")?;
-    crate::killswitch::transition_release(&kill_switch)
+    let state = app.state::<SingboxState>();
+    let _gate = state.lifecycle_gate.lock_recover();
+    let running = !state.stopping.load(Ordering::SeqCst) && compute_singbox_running(&state);
+    let record = state.runtime.lock_recover();
+    let runtime = record.as_ref().ok_or("runtime unavailable")?;
+    let facts = TransitionReleaseFacts {
+        running,
+        runtime_ready: runtime.listener_ready && runtime.clash_ready,
+        generation_matches: expected_generation != 0
+            && runtime.process_generation == expected_generation
+            && state.process_generation.load(Ordering::SeqCst) == expected_generation,
+    };
+    if !transition_release_allowed(facts) {
+        return Err("transition barrier release requires a confirmed runtime".into());
+    }
+    crate::killswitch::transition_release(&kill_switch, expected_generation, runtime.strict_privacy)
 }
 
-/// Facts that decide the fate of the transitional barrier.
 #[derive(Clone, Copy, Debug)]
 struct TransitionReleaseFacts {
     running: bool,
     runtime_ready: bool,
     generation_matches: bool,
-    strict_privacy: bool,
-    policy_lease_active: bool,
 }
 
-/// The barrier is released only on top of a confirmed new runtime: it is alive,
-/// has published the listener and the clash controller, and it is EXACTLY the generation
-/// the caller was waiting for. In a strict session an assembled user policy
-/// is additionally required — otherwise removing it would open exactly the window
-/// the barrier was installed to close.
 fn transition_release_allowed(facts: TransitionReleaseFacts) -> bool {
-    facts.running
-        && facts.runtime_ready
-        && facts.generation_matches
-        && (!facts.strict_privacy || facts.policy_lease_active)
+    facts.running && facts.runtime_ready && facts.generation_matches
 }
 
 /// Remove the transitional barrier after a confirmed connection.
@@ -3543,31 +3563,7 @@ pub async fn release_runtime_transition_barrier(
 ) -> Result<bool, String> {
     // Closing a WFP session is a synchronous RPC to BFE, it has no place on the main thread.
     tauri::async_runtime::spawn_blocking(move || {
-        let kill_switch = app.state::<crate::killswitch::KillSwitchState>();
-        if !crate::killswitch::transition_active(&kill_switch) {
-            return Ok(false);
-        }
-        let state = app.state::<SingboxState>();
-        let record = state.runtime.lock_recover().clone();
-        let facts = TransitionReleaseFacts {
-            running: compute_singbox_running(&state),
-            runtime_ready: record
-                .as_ref()
-                .is_some_and(|runtime| runtime.listener_ready && runtime.clash_ready),
-            generation_matches: expected_generation != 0
-                && record
-                    .as_ref()
-                    .is_some_and(|runtime| runtime.process_generation == expected_generation),
-            strict_privacy: record
-                .as_ref()
-                .is_some_and(|runtime| runtime.strict_privacy),
-            policy_lease_active: crate::killswitch::policy_lease_active(&kill_switch),
-        };
-        if !transition_release_allowed(facts) {
-            return Err("transition barrier release requires a confirmed runtime".into());
-        }
-        release_transition_barrier(&app)?;
-        Ok(true)
+        release_transition_barrier(&app, expected_generation)
     })
     .await
     .map_err(|e| format!("could not remove the transition barrier: {e}"))?
@@ -3816,8 +3812,6 @@ mod system_proxy_command_tests {
             running: true,
             runtime_ready: true,
             generation_matches: true,
-            strict_privacy: false,
-            policy_lease_active: false,
         };
         assert!(transition_release_allowed(confirmed));
 
@@ -3833,17 +3827,6 @@ mod system_proxy_command_tests {
         }));
         assert!(!transition_release_allowed(TransitionReleaseFacts {
             generation_matches: false,
-            ..confirmed
-        }));
-
-        // A strict session releases the barrier only on top of an assembled policy.
-        assert!(!transition_release_allowed(TransitionReleaseFacts {
-            strict_privacy: true,
-            ..confirmed
-        }));
-        assert!(transition_release_allowed(TransitionReleaseFacts {
-            strict_privacy: true,
-            policy_lease_active: true,
             ..confirmed
         }));
     }
@@ -4183,15 +4166,12 @@ mod tests {
     }
 
     #[test]
-    fn runtime_endpoints_prioritize_probe_in_and_keep_dynamic_roles_separate() {
+    fn runtime_endpoints_keep_subscriptions_separate_from_windows_proxy() {
         let control = std::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0))
             .unwrap()
             .local_addr()
             .unwrap();
-        let probe = std::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0))
-            .unwrap()
-            .local_addr()
-            .unwrap();
+        let mixed = if control.port() == 7890 { 7891 } else { 7890 };
         let raw = format!(
             r#"{{
                 "experimental":{{"clash_api":{{"external_controller":"{control}"}}}},
@@ -4201,20 +4181,16 @@ mod tests {
                     {{"type":"mixed","tag":"probe-in","listen":"127.0.0.1","listen_port":{}}}
                 ]
             }}"#,
-            control.port(),
-            probe.port()
+            mixed, 0
         );
-        let value: serde_json::Value = serde_json::from_str(&raw).unwrap();
+        let value: serde_json::Value = serde_json::from_str(&harden_config(&raw, None)).unwrap();
         let endpoints = runtime_endpoints_from_value(&value).unwrap();
         assert_eq!(endpoints.control.address, control);
-        assert_eq!(
-            endpoints.probe_proxy.unwrap().address,
-            std::net::SocketAddr::new(
-                std::net::IpAddr::V4(std::net::Ipv4Addr::LOCALHOST),
-                probe.port()
-            )
-        );
-        assert_ne!(endpoints.control.address, probe);
+        assert_eq!(endpoints.probe_proxy.unwrap().address.port(), mixed);
+        let service = endpoints.subscription_proxy.unwrap().address;
+        assert!(service.ip().is_loopback());
+        assert_ne!(service.port(), 0);
+        assert_ne!(service.port(), mixed);
     }
 
     #[test]
@@ -4227,6 +4203,7 @@ mod tests {
         let endpoints = runtime_endpoints_from_value(&value).unwrap();
         assert_eq!(endpoints.control.address.port(), 9191);
         assert_eq!(endpoints.probe_proxy.unwrap().address.port(), 9898);
+        assert!(endpoints.subscription_proxy.is_none());
     }
 
     #[test]
@@ -4290,6 +4267,7 @@ mod tests {
                     address: "127.0.0.1:9090".parse().unwrap(),
                 },
                 probe_proxy: Some(endpoint),
+                subscription_proxy: None,
             },
             listener_ready: true,
             clash_port: 9090,
@@ -4555,6 +4533,7 @@ mod tests {
                     address: "127.0.0.1:9090".parse().unwrap(),
                 },
                 probe_proxy: None,
+                subscription_proxy: None,
             },
             listener_ready: true,
             clash_port: 9090,

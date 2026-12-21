@@ -608,6 +608,7 @@ export const ja = {
       ovpnStatic: "OpenVPN .ovpn: 静的鍵モードには、埋め込まれた secret と有効な ifconfig アドレスが必要です",
       ovpnNoOriginal: "この取り込み済みプロファイルの元の .ovpn テキストは利用できません",
       ovpnBootstrap: "OpenVPN はトンネルの準備ができる前にサーバーアドレスを名前解決します。厳格なプライバシーモードでは、すべての remote に IP アドレスを指定したプロファイルを使用してください。",
+      ovpnSingleRemote: "厳格モードでは OpenVPN の接続先を 1 つだけ指定してください。",
       unsupported: "未対応のプロトコル: {proto}://",
       buildNoSource: "buildConfig: ソースがありません",
       buildNoNodes: "buildConfig: サーバーリストが空です",

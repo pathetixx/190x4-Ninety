@@ -616,6 +616,7 @@ export const it = {
       ovpnStatic: "OpenVPN .ovpn: la modalità a chiave statica richiede un secret incorporato e indirizzi ifconfig validi",
       ovpnNoOriginal: "Il testo .ovpn originale non è disponibile per questo profilo importato",
       ovpnBootstrap: "OpenVPN risolve gli indirizzi dei server prima che il tunnel sia pronto. In modalità privacy rigorosa, usa un profilo con indirizzi IP per tutti i remote.",
+      ovpnSingleRemote: "La modalità rigorosa richiede un solo server OpenVPN.",
       unsupported: "Protocollo non supportato: {proto}://",
       buildNoSource: "buildConfig: nessuna origine",
       buildNoNodes: "buildConfig: elenco server vuoto",

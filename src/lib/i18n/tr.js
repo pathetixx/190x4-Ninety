@@ -612,6 +612,7 @@ export const tr = {
       ovpnStatic: "OpenVPN .ovpn: statik anahtar modu, gömülü secret ve geçerli ifconfig adresleri gerektirir",
       ovpnNoOriginal: "Bu içe aktarılan profil için özgün .ovpn metni mevcut değil",
       ovpnBootstrap: "OpenVPN, tünel hazır olmadan sunucu adreslerini çözümler. Sıkı gizlilik modunda tüm remote girdileri için IP adresleri içeren bir profil kullanın.",
+      ovpnSingleRemote: "Katı modda yalnızca bir OpenVPN sunucusu belirtin.",
       unsupported: "Desteklenmeyen protokol: {proto}://",
       buildNoSource: "buildConfig: kaynak yok",
       buildNoNodes: "buildConfig: sunucu listesi boş",

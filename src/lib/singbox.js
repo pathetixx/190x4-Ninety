@@ -602,6 +602,9 @@ function assertStrictBootstrapSafe(node) {
     if (servers.some((server) => !isIpLiteral(server.server))) {
       throw new StrictPrivacyPolicyError("STRICT_PRIVACY_BOOTSTRAP_UNSAFE", t("sb.err.ovpnBootstrap"));
     }
+    if (servers.length !== 1) {
+      throw new StrictPrivacyPolicyError("STRICT_PRIVACY_NODE_REQUIRED", t("sb.err.ovpnSingleRemote"));
+    }
   }
   // mKCP and VLESS with encryption are also brought up by a separate xray, which resolves
   // the server address itself, bypassing the strict mode DNS policy.
@@ -977,6 +980,10 @@ function buildRoute(options, mode, protectedOutbound = "proxy", strictPrivacy = 
       : []),
   ];
 
+  // Subscription traffic must bypass every user, regional and process exception.
+  rules.push({ inbound: ["probe-in"], ip_is_private: true, action: "reject" });
+  rules.push({ inbound: ["probe-in"], outbound: protectedOutbound });
+
   const lanOpen = mode !== "tun" && lanInboundPolicy(options.inbound) !== "off";
   if (lanOpen) rules.push(lanLoopbackGuard());
 
@@ -991,10 +998,6 @@ function buildRoute(options, mode, protectedOutbound = "proxy", strictPrivacy = 
   // (sing-box resolves the process by the mixed inbound's local socket) — there is NO
   // "process_name only in TUN" restriction; this is solely about the bypass loop.
   if (mode === "tun") {
-    // The quality probe (probe-in) goes into the tunnel, BEFORE the bypass rule below: otherwise
-    // the Ninety.exe process match would send it direct and the bare channel would be measured
-    // instead of the tunnel. With WARP active buildConfig will switch the outbound → warp.
-    rules.push({ inbound: ["probe-in"], outbound: protectedOutbound });
     // The list must cover ALL engines that dial out (= ENGINES in
     // killswitch.rs + Ninety.exe) — a missed sidecar loops into itself.
     // In regular TUN Ninety's own HTTP requests go direct. A strict
@@ -1130,6 +1133,8 @@ function buildInbounds(mode, options, systemIpv6) {
       listen_port: options.inbound.lanPort || 7891,
     });
   }
+  // The backend replaces port zero with a free loopback port before launch.
+  inbounds.push({ type: "mixed", tag: "probe-in", listen: "127.0.0.1", listen_port: 0 });
   return inbounds;
 }
 
@@ -2043,11 +2048,6 @@ export function buildConfig({
   // switch route.final to "warp".
   if (warpEndpoint) {
     route.final = "warp";
-    // The quality probe follows final: we must measure the leg through which traffic actually
-    // goes (the probe-in rule in buildRoute is built with outbound=proxy).
-    for (const r of route.rules) {
-      if (Array.isArray(r.inbound) && r.inbound.includes("probe-in")) r.outbound = "warp";
-    }
   }
 
   const config = {

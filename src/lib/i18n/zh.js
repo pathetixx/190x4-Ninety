@@ -608,6 +608,7 @@ export const zh = {
       ovpnStatic: "OpenVPN .ovpn：静态密钥模式需要内嵌 secret 和有效的 ifconfig 地址",
       ovpnNoOriginal: "此导入配置文件的原始 .ovpn 文本不可用",
       ovpnBootstrap: "OpenVPN 会在隧道就绪前解析服务器地址。在严格隐私模式下，请使用所有 remote 均为 IP 地址的配置文件。",
+      ovpnSingleRemote: "严格模式要求 OpenVPN 只设置一个远程地址。",
       unsupported: "不支持的协议：{proto}://",
       buildNoSource: "buildConfig：无来源",
       buildNoNodes: "buildConfig：服务器列表为空",

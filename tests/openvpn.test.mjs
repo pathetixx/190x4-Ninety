@@ -306,12 +306,16 @@ test("OpenVPN builder: строгая приватность проверяет 
     assert.throws(() => buildStrict(parseOpenvpnConf(conf("", remote))), error => error.code === "STRICT_PRIVACY_BOOTSTRAP_UNSAFE");
   }
   const profile = parseOpenvpnConf(conf("", "remote 203.0.113.5 1194\nremote 2001:db8::5 443 tcp"));
-  const { config, runtime } = buildStrict(profile);
+  assert.throws(() => buildStrict(profile), error => error.code === "STRICT_PRIVACY_NODE_REQUIRED");
+  const ordinary = buildConfig({ profile, mode: "proxy" });
+  assert.deepEqual(ordinary.config.endpoints[0].servers, profile.endpoint.servers);
+  const single = parseOpenvpnConf(conf("", "remote 203.0.113.5 1194"));
+  const { config, runtime } = buildStrict(single);
   assert.equal(runtime.strictPrivacy, true);
   assert.equal(runtime.mode, "tun");
   assert.equal(config.endpoints[0].tag, "proxy");
   assert.equal(config.endpoints[0].domain_resolver, undefined);
-  assert.deepEqual(config.endpoints[0].servers, profile.endpoint.servers);
+  assert.equal(config.endpoints[0].servers?.length ?? Number(!!config.endpoints[0].server), 1);
 });
 
 test("OpenVPN Amnezia: сжатый контейнер использует тот же parser и требует credentials", async () => {

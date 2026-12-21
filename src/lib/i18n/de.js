@@ -612,6 +612,7 @@ export const de = {
       ovpnStatic: "OpenVPN .ovpn: der statische Schlüsselmodus benötigt einen eingebetteten secret-Schlüssel und gültige ifconfig-Adressen",
       ovpnNoOriginal: "Der ursprüngliche .ovpn-Text ist für dieses importierte Profil nicht verfügbar",
       ovpnBootstrap: "OpenVPN löst Serveradressen auf, bevor der Tunnel bereit ist. Verwende im strengen Datenschutzmodus ein Profil mit IP-Adressen für alle remote-Einträge.",
+      ovpnSingleRemote: "Der strikte Modus erfordert genau einen OpenVPN-Server.",
       unsupported: "Nicht unterstütztes Protokoll: {proto}://",
       buildNoSource: "buildConfig: keine Quelle",
       buildNoNodes: "buildConfig: leere Serverliste",

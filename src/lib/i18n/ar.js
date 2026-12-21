@@ -628,6 +628,7 @@ export const ar = {
       ovpnStatic: "OpenVPN .ovpn: يتطلب وضع المفتاح الثابت secret مضمّنًا وعناوين ifconfig صالحة",
       ovpnNoOriginal: "نص ‎.ovpn الأصلي غير متاح لملف التعريف المستورد هذا",
       ovpnBootstrap: "يحل OpenVPN عناوين الخوادم قبل أن يصبح النفق جاهزًا. في وضع الخصوصية الصارم، استخدم ملف تعريف يحتوي على عناوين IP لجميع توجيهات remote.",
+      ovpnSingleRemote: "يتطلب الوضع الصارم خادم OpenVPN واحدًا فقط.",
       unsupported: "بروتوكول غير مدعوم: {proto}://",
       buildNoSource: "buildConfig: لا يوجد مصدر",
       buildNoNodes: "buildConfig: قائمة الخوادم فارغة",

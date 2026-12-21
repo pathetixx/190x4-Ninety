@@ -620,6 +620,7 @@ export const ru = {
       ovpnStatic: "OpenVPN .ovpn: для режима статического ключа нужны встроенный secret и корректные адреса ifconfig",
       ovpnNoOriginal: "Исходный текст .ovpn недоступен для этого импортированного профиля",
       ovpnBootstrap: "OpenVPN разрешает адреса серверов до поднятия туннеля. В строгом режиме приватности используйте профиль с IP-адресами во всех remote.",
+      ovpnSingleRemote: "В строгом режиме нужен профиль OpenVPN с одним адресом remote.",
       unsupported: "Неподдерживаемый протокол: {proto}://",
       buildNoSource: "buildConfig: нет источника",
       buildNoNodes: "buildConfig: пустой список серверов",

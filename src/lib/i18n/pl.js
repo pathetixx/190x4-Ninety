@@ -620,6 +620,7 @@ export const pl = {
       ovpnStatic: "OpenVPN .ovpn: tryb klucza statycznego wymaga osadzonego secret i prawidłowych adresów ifconfig",
       ovpnNoOriginal: "Oryginalny tekst .ovpn jest niedostępny dla tego zaimportowanego profilu",
       ovpnBootstrap: "OpenVPN rozwiązuje adresy serwerów, zanim tunel będzie gotowy. W trybie ścisłej prywatności użyj profilu z adresami IP dla wszystkich wpisów remote.",
+      ovpnSingleRemote: "Tryb ścisły wymaga jednego serwera OpenVPN.",
       unsupported: "Nieobsługiwany protokół: {proto}://",
       buildNoSource: "buildConfig: brak źródła",
       buildNoNodes: "buildConfig: pusta lista serwerów",

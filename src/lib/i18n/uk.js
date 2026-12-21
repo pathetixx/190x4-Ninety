@@ -620,6 +620,7 @@ export const uk = {
       ovpnStatic: "OpenVPN .ovpn: для режиму статичного ключа потрібні вбудований secret і коректні адреси ifconfig",
       ovpnNoOriginal: "Початковий текст .ovpn недоступний для цього імпортованого профілю",
       ovpnBootstrap: "OpenVPN визначає адреси серверів до встановлення тунелю. У суворому режимі приватності використовуйте профіль з IP-адресами для всіх remote.",
+      ovpnSingleRemote: "У суворому режимі потрібен профіль OpenVPN з однією адресою remote.",
       unsupported: "Непідтримуваний протокол: {proto}://",
       buildNoSource: "buildConfig: немає джерела",
       buildNoNodes: "buildConfig: порожній список серверів",

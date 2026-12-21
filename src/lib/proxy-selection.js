@@ -38,6 +38,14 @@ export function rememberProxySelection(source, tag, { strict = false } = {}) {
   return true;
 }
 
+// Persist the actual verified member before a background refresh can replace it.
+export function pinVerifiedSubscriptionNode(source, tag) {
+  if (source?.kind !== "sub" || !tag || tag === "proxy" || tag === "auto") return false;
+  const key = selectionSourceKey(source);
+  if (!key || loadSelections()[`strict:${key}`] === tag) return false;
+  return rememberProxySelection(source, tag, { strict: true });
+}
+
 const sleep = (ms) => new Promise(resolve => setTimeout(resolve, ms));
 
 export async function restoreRememberedProxySelection({

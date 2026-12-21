@@ -612,6 +612,7 @@ export const fa = {
       ovpnStatic: "OpenVPN .ovpn: حالت کلید ایستا به secret درون‌خطی و نشانی‌های معتبر ifconfig نیاز دارد",
       ovpnNoOriginal: "متن اصلی ‎.ovpn برای این پروفایل درون‌ریزی‌شده در دسترس نیست",
       ovpnBootstrap: "OpenVPN پیش از آماده شدن تونل، نشانی سرورها را به IP تبدیل می‌کند. در حالت حریم خصوصی سخت‌گیرانه، از پروفایلی با نشانی IP برای تمام دستورهای remote استفاده کنید.",
+      ovpnSingleRemote: "حالت سخت‌گیرانه فقط یک سرور OpenVPN می‌پذیرد.",
       unsupported: "پروتکل پشتیبانی‌نشده: {proto}://",
       buildNoSource: "buildConfig: منبعی نیست",
       buildNoNodes: "buildConfig: فهرست سرورها خالی است",

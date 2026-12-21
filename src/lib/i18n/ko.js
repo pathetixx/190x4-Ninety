@@ -608,6 +608,7 @@ export const ko = {
       ovpnStatic: "OpenVPN .ovpn: 정적 키 모드에는 내장된 secret과 올바른 ifconfig 주소가 필요합니다",
       ovpnNoOriginal: "이 가져온 프로필의 원본 .ovpn 텍스트를 사용할 수 없습니다",
       ovpnBootstrap: "OpenVPN은 터널이 준비되기 전에 서버 주소를 확인합니다. 엄격한 개인정보 보호 모드에서는 모든 remote에 IP 주소가 지정된 프로필을 사용하세요.",
+      ovpnSingleRemote: "엄격 모드에서는 OpenVPN 서버를 하나만 지정하세요.",
       unsupported: "지원되지 않는 프로토콜: {proto}://",
       buildNoSource: "buildConfig: 소스가 없습니다",
       buildNoNodes: "buildConfig: 서버 목록이 비어 있습니다",

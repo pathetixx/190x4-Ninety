@@ -612,6 +612,7 @@ export const en = {
       ovpnStatic: "OpenVPN .ovpn: static key mode requires an inline secret and valid ifconfig addresses",
       ovpnNoOriginal: "The original .ovpn text is unavailable for this imported profile",
       ovpnBootstrap: "OpenVPN resolves server addresses before the tunnel is ready. In strict privacy mode, use a profile with IP addresses for every remote.",
+      ovpnSingleRemote: "Strict mode requires exactly one OpenVPN remote.",
       unsupported: "Unsupported protocol: {proto}://",
       buildNoSource: "buildConfig: no source",
       buildNoNodes: "buildConfig: empty server list",

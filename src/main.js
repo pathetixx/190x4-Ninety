@@ -111,7 +111,7 @@ import { createBootstrapCoordinator } from "/lib/bootstrap-coordinator.js";
 import { createNetworkIntentArbiter, repeatedConnectionIntentAction } from "/lib/network-intent.js";
 import { createLatestWinsReconnectQueue } from "/lib/reconnect-queue.js";
 import { shouldShowOnboarding } from "/lib/onboarding-state.js";
-import { getRememberedProxySelection, manualProxySelection, rememberProxySelection, restoreRememberedProxySelection } from "/lib/proxy-selection.js";
+import { getRememberedProxySelection, manualProxySelection, pinVerifiedSubscriptionNode, rememberProxySelection, restoreRememberedProxySelection } from "/lib/proxy-selection.js";
 import { disableSystemProxy, enableSystemProxy } from "/lib/system-proxy-runtime.js";
 import { startupConnectRequested, startupRuntimePlan } from "/lib/startup-runtime-policy.js";
 import { persistDpiIntentForRelaunch } from "/lib/dpi-elevation-intent.js";
@@ -1903,7 +1903,9 @@ async function releaseTransitionBarrier(generation) {
   const expectedGeneration = Number(generation) || 0;
   if (!expectedGeneration) return false;
   try {
-    return await invoke("release_runtime_transition_barrier", { expectedGeneration }) === true;
+    // A successful false means the backend verified the policy without a barrier.
+    await invoke("release_runtime_transition_barrier", { expectedGeneration });
+    return true;
   } catch (error) {
     console.warn("transition barrier release failed", error);
     logSourceSwitchReconnect("transition_barrier", null, "failed", safeSourceSwitchReason(error?.message || error));
@@ -3644,6 +3646,7 @@ function finalizeConnected(snapshot, {
   runtimeSnapshotCache = snapshot;
   activeStrictPrivacyRuntime = snapshot.strictPrivacy === true;
   if (pinned) {
+    pinVerifiedSubscriptionNode(source, pinned.tag);
     currentEffectiveNode = pinned.value;
     currentEffectiveTag = pinned.tag;
   }
@@ -3660,11 +3663,7 @@ function finalizeConnected(snapshot, {
 }
 
 function adoptRuntimeSnapshot(snapshot, source = activeDisplaySource(), context = {}) {
-  const adopted = finalizeConnected(snapshot, { ...context, source });
-  // A WebView reload doesn't kill the WFP session: the previous attempt's barrier may have
-  // survived it and stayed on top of the adopted live runtime.
-  if (adopted) void releaseTransitionBarrier(snapshot?.processGeneration);
-  return adopted;
+  return finalizeConnected(snapshot, { ...context, source });
 }
 
 async function connectNetwork({ epoch = networkIntentEpoch, operationToken = null } = {}) {
@@ -4035,7 +4034,6 @@ async function connectNetwork({ epoch = networkIntentEpoch, operationToken = nul
         }
         throw new Error("финальный runtime snapshot не прошёл проверку готовности");
       }
-      await releaseTransitionBarrier(finalSnapshot.processGeneration);
       return true;
     } catch (e) {
       if (!isCurrentNetworkIntent(epoch, "connected") || !connectAttempts.isCurrent(attemptEpoch)) {
@@ -4234,7 +4232,9 @@ async function runtimeSnapshotIsLive(snapshot, source = activeDisplaySource()) {
     });
     return runtimeSnapshotMatchesExpected(verified, source)
       && Number(verified.processGeneration) === Number(snapshot.processGeneration)
-      && verified.probeProxyEndpoint?.address === snapshot.probeProxyEndpoint?.address;
+      && verified.probeProxyEndpoint?.address === snapshot.probeProxyEndpoint?.address
+      && verified.subscriptionProxyEndpoint?.address === snapshot.subscriptionProxyEndpoint?.address
+      && await releaseTransitionBarrier(snapshot.processGeneration);
   } catch {
     return false;
   }
@@ -4313,16 +4313,19 @@ refreshProfilesSummary();
 updateHeroHint();
 syncTrayMenu();
 
-// Subscription updates go through the tunnel when it's up (mixed-in, in TUN —
-// probe-in on the same port). A direct retry requires explicit opt-in.
+// Only the protected listener may carry subscription requests while connected.
+function subscriptionProxyAddress() {
+  if (!runtimeEndpointMatchesGeneration(runtimeSnapshotCache)) return null;
+  return runtimeSnapshotCache?.subscriptionProxyEndpoint?.address || null;
+}
 setSubscriptionProxy(() =>
-  state === "connected" && runtimeProbeHostPort()
-    ? `http://${runtimeProbeHostPort()}`
+  state === "connected" && subscriptionProxyAddress()
+    ? `http://${subscriptionProxyAddress()}`
     : null
 );
 
 setSubscriptionTunnelTransit(() => state === "connecting" || state === "disconnecting"
-  || (state === "connected" && !runtimeProbeHostPort()));
+  || (state === "connected" && !subscriptionProxyAddress()));
 
 function subscriptionConnection() {
   const token = runtimeIdentity.capture();

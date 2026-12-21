@@ -616,6 +616,7 @@ export const pt = {
       ovpnStatic: "OpenVPN .ovpn: o modo de chave estática requer um secret incorporado e endereços ifconfig válidos",
       ovpnNoOriginal: "O texto .ovpn original não está disponível para este perfil importado",
       ovpnBootstrap: "O OpenVPN resolve os endereços dos servidores antes de o túnel estar pronto. No modo de privacidade estrita, use um perfil com endereços IP para todos os remote.",
+      ovpnSingleRemote: "O modo estrito exige um só servidor OpenVPN.",
       unsupported: "Protocolo não suportado: {proto}://",
       buildNoSource: "buildConfig: sem origem",
       buildNoNodes: "buildConfig: lista de servidores vazia",
