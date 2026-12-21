@@ -1083,6 +1083,7 @@ export const ko = {
     archiveBody: "구독이 ZIP 압축 파일을 반환했습니다. 내려받아 압축을 풀고 안에 있는 .conf 파일을 추가하세요. Ninety는 그런 파일을 읽습니다.",
     clashServers: "Clash · 서버만 가져오기",
     clashEmpty: "Clash 설정을 확인하세요. proxies 섹션에 지원되는 서버가 하나 이상 있어야 합니다.",
+    unsupportedPin: "지원되지 않는 TLS 공개 키 고정이 필요한 서버를 건너뛰었습니다.",
     skippedNote: "설정이 올바르지 않거나 지원되지 않는 서버 {n}개를 건너뛰었습니다",
     subFallback: "구독",
     notFound: "구독을 찾을 수 없습니다",

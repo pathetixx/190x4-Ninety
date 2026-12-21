@@ -38,7 +38,7 @@ test("«очистить данные» снимает карантин: пер�
   assert.equal(isNodeQuarantined({ ...node, id: "new-id", stableId: "new-stable" }), false);
 });
 
-test("ошибка удаления в WebView не считается успешной очисткой", () => {
+test("WebView deletion failures prevent a successful cleanup result", () => {
   const remove = localStorage.removeItem;
   localStorage.setItem(STORAGE_KEYS.profiles, "[]");
   localStorage.removeItem = () => {};

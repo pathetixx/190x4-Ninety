@@ -1099,6 +1099,7 @@ export const it = {
     archiveBody: "L’abbonamento ha restituito un archivio ZIP. Scaricalo, estrailo e aggiungi il file .conf che contiene: Ninety lo legge.",
     clashServers: "Clash · solo server",
     clashEmpty: "Controlla la configurazione di Clash. La sezione proxies deve contenere almeno un server supportato.",
+    unsupportedPin: "Server ignorati per vincoli sulla chiave TLS non supportati.",
     skippedNote: "Ignorati {n} server con parametri non validi o non supportati",
     subFallback: "Abbonamento",
     notFound: "Abbonamento non trovato",

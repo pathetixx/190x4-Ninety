@@ -100,7 +100,7 @@ test("полностью живое хранилище восстановлен�
   assert.equal(await restoreIfEmpty(), false);
 });
 
-test("повреждённые настройки не откатывают актуальный Rust-профиль", async () => {
+test("corrupt settings never roll back a healthy native profile", async () => {
   for (const raw of ["{", "null", "[]"]) {
     localStorage.setItem("ninety.options.v1", raw);
     sessionStorage.clear();

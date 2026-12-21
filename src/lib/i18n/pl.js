@@ -1107,6 +1107,7 @@ export const pl = {
     archiveBody: "Subskrypcja zwróciła archiwum ZIP. Pobierz je, rozpakuj i dodaj znajdujący się w środku plik .conf — Ninety je czyta.",
     clashServers: "Clash · tylko serwery",
     clashEmpty: "Sprawdź konfigurację Clash. Sekcja proxies musi zawierać co najmniej jeden obsługiwany serwer.",
+    unsupportedPin: "Pominięto serwery wymagające nieobsługiwanego przypięcia klucza TLS.",
     skippedNote: "Pominięto {n} serwerów z błędnymi lub nieobsługiwanymi parametrami",
     subFallback: "Subskrypcja",
     notFound: "Nie znaleziono subskrypcji",

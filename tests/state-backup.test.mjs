@@ -132,7 +132,7 @@ test("дисковый снимок сохраняет активный исто
   assert.equal(localStorage.getItem("ninety.dpi.enabled"), "true");
 });
 
-test("восстановление только профилей сохраняет строгую политику и не оживляет старую сессию", async () => {
+test("profile-only recovery preserves strict settings and ignores stale session markers", async () => {
   localStorage.clear();
   sessionStorage.clear();
   await initializeProfileStore();
@@ -151,7 +151,7 @@ test("восстановление только профилей сохраня�
   assert.equal(localStorage.getItem("ninety.update.resume"), null);
 });
 
-test("конфликт записи не переносит секреты в WebView и не уничтожает резервную копию", async () => {
+test("a revision conflict keeps credentials out of WebView and preserves the backup for retry", async () => {
   localStorage.clear();
   sessionStorage.clear();
   await clearProfileStore();
@@ -171,9 +171,10 @@ test("конфликт записи не переносит секреты в We
   assert.equal(localStorage.getItem("ninety.options.v1"), "{}");
   await backupNow();
   assert.equal(saveCalls, before);
+  assert.equal(sessionStorage.getItem("ninety.restore.attempted"), null);
+  assert.equal(await restoreIfEmpty(), false);
   failReplace = false;
   await clearProfileStore();
-  sessionStorage.clear();
   assert.equal(await restoreIfEmpty(), true);
   assert.equal(stored.subscriptions[0].id, "s1");
 });

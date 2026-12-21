@@ -1083,6 +1083,7 @@ export const zh = {
     archiveBody: "订阅返回的是 ZIP 压缩包。请下载并解压，添加里面的 .conf 文件 —— Ninety 能读取这类文件。",
     clashServers: "Clash · 仅导入服务器",
     clashEmpty: "请检查 Clash 配置。proxies 部分应至少包含一个受支持的服务器。",
+    unsupportedPin: "已跳过要求不受支持的 TLS 公钥固定方式的服务器。",
     skippedNote: "已跳过 {n} 个设置无效或不受支持的服务器",
     subFallback: "订阅",
     notFound: "未找到订阅",

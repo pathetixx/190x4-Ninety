@@ -47,7 +47,8 @@ export function parseClientConfig(text) {
   const parser = PARSERS[format];
   if (!parser) return { format, profiles: [], skipped: 0, unsupported: [] };
   const { profiles, skipped, unsupported } = parser(text);
-  return { format, profiles: dedupe(profiles), skipped, unsupported };
+  const pinRejected = unsupported?.some(reason => reason.endsWith("+certificate_public_key_sha256"));
+  return { format, profiles: dedupe(profiles), skipped, unsupported, ...(pinRejected ? { pinRejected } : {}) };
 }
 
 /**
@@ -64,7 +65,8 @@ export function unsupportedFormatMessage(format) {
 }
 
 // A provider-only Clash document can be valid but contain no embedded servers.
-export function emptyConfigMessage(format) {
+export function emptyConfigMessage(format, pinRejected = false) {
+  if (pinRejected) return t("subs.unsupportedPin");
   return format === "clash" ? t("subs.clashEmpty") : unsupportedFormatMessage(format);
 }
 

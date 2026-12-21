@@ -1083,6 +1083,7 @@ export const ja = {
     archiveBody: "サブスクリプションが ZIP アーカイブを返しました。ダウンロードして展開し、中の .conf ファイルを追加してください。Ninety はそれを読み込めます。",
     clashServers: "Clash · サーバーのみ",
     clashEmpty: "Clash の設定を確認してください。proxies に対応するサーバーが 1 台以上必要です。",
+    unsupportedPin: "未対応の TLS 公開鍵ピンニングを必要とするサーバーをスキップしました。",
     skippedNote: "設定が無効または未対応のサーバーを {n} 台スキップしました",
     subFallback: "サブスクリプション",
     notFound: "サブスクリプションが見つかりません",

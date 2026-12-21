@@ -1091,6 +1091,7 @@ export const en = {
     archiveBody: "The subscription returned a ZIP archive. Download it, unpack it and add the .conf file from inside — Ninety reads those.",
     clashServers: "Clash · servers only",
     clashEmpty: "Check the Clash config. The proxies section must contain at least one supported server.",
+    unsupportedPin: "Skipped servers that require unsupported TLS public key pinning.",
     skippedNote: "Skipped {n} servers with invalid or unsupported settings",
     subFallback: "Subscription",
     notFound: "Subscription not found",

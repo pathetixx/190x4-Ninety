@@ -1091,6 +1091,7 @@ export const tr = {
     archiveBody: "Abonelik bir ZIP arşivi döndürdü. İndirip açın ve içindeki .conf dosyasını ekleyin — Ninety bu dosyaları okur.",
     clashServers: "Clash · yalnızca sunucular",
     clashEmpty: "Clash yapılandırmasını kontrol edin. proxies bölümünde desteklenen en az bir sunucu olmalıdır.",
+    unsupportedPin: "Desteklenmeyen TLS anahtarı sabitlemesi gerektiren sunucular atlandı.",
     skippedNote: "Geçersiz veya desteklenmeyen ayarlara sahip {n} sunucu atlandı",
     subFallback: "Abonelik",
     notFound: "Abonelik bulunamadı",

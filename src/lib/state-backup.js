@@ -236,7 +236,11 @@ export async function restoreIfEmpty() {
     if (localStorage.getItem(k) === v) restored++;
   }
   if (restored > 0) {
-    try { sessionStorage.setItem(ATTEMPT_KEY, "1"); } catch {}
+    // When only settings succeeded, the reload must retry the native write.
+    // Settings will be intact then, so another failed write cannot loop.
+    if (!native || live.profiles || profileRestored) {
+      try { sessionStorage.setItem(ATTEMPT_KEY, "1"); } catch {}
+    }
     return true;
   }
   return false;

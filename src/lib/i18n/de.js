@@ -1091,6 +1091,7 @@ export const de = {
     archiveBody: "Das Abo hat ein ZIP-Archiv geliefert. Lade es herunter, entpacke es und füge die enthaltene .conf hinzu — die liest Ninety.",
     clashServers: "Clash · nur Server",
     clashEmpty: "Prüfe die Clash-Konfiguration. Der Abschnitt proxies muss mindestens einen unterstützten Server enthalten.",
+    unsupportedPin: "Server mit nicht unterstützter TLS-Schlüsselbindung wurden übersprungen.",
     skippedNote: "{n} Server mit ungültigen oder nicht unterstützten Einstellungen übersprungen",
     subFallback: "Abo",
     notFound: "Abo nicht gefunden",

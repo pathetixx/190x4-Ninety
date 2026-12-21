@@ -18,30 +18,28 @@
 нельзя оставлять без внимания: изменения advisory database должны приводить к
 отдельному исправлению или явно оформленному исключению в policy.
 
-## Права и публикация
+## Release permissions and signing
 
-`Checks`, `Security` и сборка Windows получают только `contents: read`.
-Ручной запуск `Build Ninety` собирает и проверяет неподписанные пакеты.
-Подпись и публикация доступны только при push защищённого тега `vX.Y.Z`
-на коммите из истории `main`. Правило `Protect Ninety release tags`
-разрешает менять такие теги только администраторам.
+`Checks`, `Security` and the Windows build use `contents: read`.
+A manual `Build Ninety` run builds and tests unsigned packages. Signing and
+publication require a protected `vX.Y.Z` tag pushed on a commit in `main`'s
+history. The `Protect Ninety release tags` ruleset reserves tag creation,
+updates and deletion for repository administrators.
 
-`build-windows` запускает smoke-тесты и сохраняет SHA-256 установщика и ZIP.
-Отдельное задание `sign-windows` в окружении `release-signing` сверяет обе
-суммы до доступа к ключу OTA. Оно получает из `main` только манифест npm,
-lock-файл и версию Node, устанавливает CLI без сценариев зависимостей
-и возвращает только подписи. `release-on-tag` проверяет метаданные и
-получает `contents: write` для публикации. Подпись DPI и откат метаданных
-GitLab допускаются только из защищённой ветки `main`.
+`build-windows` smoke-tests the application and records SHA-256 hashes for
+the installer and Portable ZIP. The separate `sign-windows` job runs in
+`release-signing` and checks both hashes before using the OTA key. It checks
+out only the npm manifest, lockfile and Node version from `main`, installs
+the CLI with lifecycle scripts disabled and uploads only the signatures.
+`release-on-tag` verifies the signed metadata and has `contents: write` to
+publish the release. DPI signing and GitLab rollback require protected `main`.
 
-Окружение `release-signing` допускает только теги `v*`. Ключ
-`TAURI_SIGNING_PRIVATE_KEY` нужно хранить только в этом окружении.
-Если одноимённый секрет задан на уровне репозитория, другие workflow
-по-прежнему могут его запросить. Для завершения переноса владелец
-добавляет исходный ключ через защищённое хранилище GitHub, проверяет
-соответствие действующему публичному ключу и только затем удаляет
-копию уровня репозитория. Произвольная замена ключа нарушит обновление
-уже установленных клиентов.
+The `release-signing` environment accepts only `v*` tags. Store
+`TAURI_SIGNING_PRIVATE_KEY` exclusively in that environment. A repository
+secret of the same name remains available to other workflows. To migrate,
+the owner must provision the original key in the environment, verify that
+it matches the public key in installed clients, then remove the repository
+copy. Replacing the signing key without a client migration breaks updates.
 
 SBOM CycloneDX генерируется на build-run и прикладывается к релизу как
 `sbom-ninety.cdx.json`. Coverage-gate для выбранного security-critical модуля

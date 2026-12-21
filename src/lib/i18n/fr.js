@@ -1099,6 +1099,7 @@ export const fr = {
     archiveBody: "L’abonnement a renvoyé une archive ZIP. Téléchargez-la, décompressez-la et ajoutez le fichier .conf qu’elle contient — Ninety le lit.",
     clashServers: "Clash · serveurs uniquement",
     clashEmpty: "Vérifiez la configuration Clash. La section proxies doit contenir au moins un serveur compatible.",
+    unsupportedPin: "Les serveurs imposant un épinglage de clé TLS non pris en charge ont été ignorés.",
     skippedNote: "{n} serveurs ignorés en raison de paramètres non valides ou non pris en charge",
     subFallback: "Abonnement",
     notFound: "Abonnement introuvable",

@@ -305,7 +305,7 @@ test("reserved вместе с шейпингом AmneziaWG ядро не при
   assert.deepEqual(nodeConfigIssue(profiles[0]), { code: "wgReservedNoise" });
 });
 
-test("импорт и обновление подписки не снимают ограничение TLS", () => {
+test("import and refresh preserve or reject TLS public key pins", () => {
   const pin = Buffer.alloc(32, 1).toString("base64");
   for (const type of ["vless", "trojan", "hysteria2"]) {
     for (const pins of [pin, [pin], [pin, Buffer.alloc(32, 2).toString("base64")]]) {

@@ -2727,7 +2727,7 @@ function openSubscriptionMenu(anchor, id, opts) {
         const tx = await mutateSource("sub", id, () => refreshSubscription(id, options), t("conn.applyingSettings"));
         const r = tx.result;
         toast(t("prof.toastUpdated", { srv: tn("prof.srvN", r.profiles.length) }), "success", 1800, { group });
-        if (r.skipped > 0) toast(t("subs.skippedNote", { n: r.skipped }), "warn", 6000);
+        if (r.skipped > 0) toast(r.pinRejected ? t("subs.unsupportedPin") : t("subs.skippedNote", { n: r.skipped }), "warn", 6000);
         await offerHwidAndReload(id, r.hwidSignal, options);
       } catch (err) {
         toast(t("prof.toastErr", { err: err?.message || err }), "error", 6000, { group });

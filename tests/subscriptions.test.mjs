@@ -145,7 +145,7 @@ test("mergeSubscriptionRefresh не ломает legacy-подписку с upda
   assert.equal(merged.serverUpdateIntervalHours, 6);
 });
 
-test("строгий выбор переживает переименование и блокирует замену единственного сервера", async () => {
+test("strict selection survives a rename and rejects replacement of the only server", async () => {
   const { selectStrictPrivacyNode, subscriptionSource } = await import("/lib/singbox.js");
   const { pinVerifiedSubscriptionNode } = await import("/lib/proxy-selection.js");
   globalThis.localStorage = makeStorage();

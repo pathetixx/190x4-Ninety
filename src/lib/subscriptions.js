@@ -139,13 +139,13 @@ export function parseSubscriptionEntries(body) {
   }
 
   // Trimming the first line of an indented YAML block changes its structure.
-  const { format, profiles: fromConfig, skipped: configSkipped } = parseClientConfig(originalText);
+  const { format, profiles: fromConfig, skipped: configSkipped, pinRejected } = parseClientConfig(originalText);
   if (format) {
     const { usable, skipped: rejected } = partitionNodes(fromConfig);
     for (const { node, issue } of rejected) {
       console.warn("subscription: skip unusable node", issue.code, node?.host);
     }
-    return { profiles: usable, skipped: configSkipped + rejected.length, format };
+    return { profiles: usable, skipped: configSkipped + rejected.length, format, ...(pinRejected ? { pinRejected } : {}) };
   }
 
   // A panel may also hand out a file by link: WARP in BPB-Worker-Panel is
@@ -701,11 +701,12 @@ export async function addSubscriptionFromUrl(url, customName = "", intervalHours
   }
 
   // A new subscription immediately uses the provider HWID scheme (see hwid.js).
+  const viaTunnel = subscriptionTunnelActive();
   const httpApproval = /^https:\/\//i.test(u) ? null : await httpConsent(u, null, confirmHttp);
-  const { info, parsed, xrayJson } = await fetchRemoteSubscription(u, { hwid, scopedHwid: true, httpApproved: !!httpApproval });
+  const { info, parsed, xrayJson } = await fetchRemoteSubscription(u, { viaTunnel, hwid, scopedHwid: true, httpApproved: !!httpApproval });
   const { profiles, received, skipped, format } = parsed;
   if (profiles.length === 0) {
-    const err = new Error(emptyConfigMessage(format) || t("subs.noVless"));
+    const err = new Error(emptyConfigMessage(format, parsed.pinRejected) || t("subs.noVless"));
     err.hwid = hwidSignal(info, received, { sent: hwid });
     throw err;
   }
@@ -749,7 +750,7 @@ export async function addSubscriptionFromUrl(url, customName = "", intervalHours
   }
   // The panel's device limit signal lives only in the response: it has no place in the subscription
   // record — it's about this request, not about the subscription itself.
-  return { ...sub, format, hwidSignal: hwidSignal(info, received, { sent: hwid }) };
+  return { ...sub, format, ...(parsed.pinRejected ? { pinRejected: true } : {}), hwidSignal: hwidSignal(info, received, { sent: hwid }) };
 }
 
 /**
@@ -759,6 +760,7 @@ export async function refreshSubscription(id, { allowRequest, viaTunnel, allowDi
   const cur = loadSubscriptions().find(s => s.id === id);
   if (!cur) throw new Error(t("subs.notFound"));
 
+  viaTunnel ||= subscriptionTunnelActive();
   const httpApproval = /^https:\/\//i.test(cur.url) ? null : await httpConsent(cur.url, cur.httpApproval, confirmHttp);
   const { info, parsed, xrayJson } = await fetchRemoteSubscription(
     cur.url,
@@ -769,7 +771,7 @@ export async function refreshSubscription(id, { allowRequest, viaTunnel, allowDi
   if (allowRequest) checkSubscriptionRoute(allowRequest, subscriptionProxy());
   const { profiles, received, skipped, format } = parsed;
   if (profiles.length === 0) {
-    const err = new Error(emptyConfigMessage(format) || t("subs.emptyOrInvalid"));
+    const err = new Error(emptyConfigMessage(format, parsed.pinRejected) || t("subs.emptyOrInvalid"));
     err.hwid = hwidSignal(info, received, { sent: !!cur.hwid });
     throw err;
   }
@@ -813,7 +815,7 @@ export async function refreshSubscription(id, { allowRequest, viaTunnel, allowDi
     throw err;
   }
   migrateRememberedSelection(id, fresh.profiles || [], merged.profiles || []);
-  return { ...list[idx], hwidSignal: hwidSignal(info, received, { sent: !!cur.hwid }) };
+  return { ...list[idx], ...(parsed.pinRejected ? { pinRejected: true } : {}), hwidSignal: hwidSignal(info, received, { sent: !!cur.hwid }) };
 }
 
 export function mergeSubscriptionRefresh(fresh, info, profiles, skipped = 0) {

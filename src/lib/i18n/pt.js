@@ -1099,6 +1099,7 @@ export const pt = {
     archiveBody: "A subscrição devolveu um arquivo ZIP. Descarregue-o, extraia-o e adicione o ficheiro .conf que está lá dentro — o Ninety lê esses.",
     clashServers: "Clash · apenas servidores",
     clashEmpty: "Verifique a configuração do Clash. A secção proxies deve incluir pelo menos um servidor compatível.",
+    unsupportedPin: "Servidores que exigem fixação de chave TLS incompatível foram ignorados.",
     skippedNote: "Foram ignorados {n} servidores com parâmetros inválidos ou não suportados",
     subFallback: "Subscrição",
     notFound: "Subscrição não encontrada",

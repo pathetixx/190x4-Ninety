@@ -572,7 +572,7 @@ test("dns parser: IPv4, bracket IPv6, ambiguous IPv6 и DoH", () => {
   assert.throws(() => dnsDirect("https://[broken"), /invalid DoH URL/);
 });
 
-test("подписки идут через отдельный локальный вход до региональных и пользовательских исключений", () => {
+test("subscription traffic uses a dedicated listener before direct routing exceptions", () => {
   for (const mode of ["proxy", "systemProxy", "tun"]) {
     const options = structuredClone(DEFAULT_OPTIONS);
     options.route.customRules = [{ type: "domain", value: "panel.example", outbound: "direct" }];
