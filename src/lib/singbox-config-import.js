@@ -331,6 +331,15 @@ export function singboxOutboundToLink(outbound) {
 
   const builder = URI_BUILDERS[type];
   if (!builder) return { unsupported: type };
+  // The intermediate share link can express exactly one Hysteria2 SPKI pin.
+  // Never weaken a provider's trust policy while converting the outbound.
+  const pin = outbound.tls?.certificate_public_key_sha256;
+  if (pin != null) {
+    const pins = Array.isArray(pin) ? pin : [pin];
+    if (type !== "hysteria2" || pins.length !== 1 || typeof pins[0] !== "string" || !pins[0].trim()) {
+      return { unsupported: `${type}+certificate_public_key_sha256` };
+    }
+  }
   // A node behind someone else's detour isn't a standalone server: without the chain it would go
   // direct, i.e. behave differently than in the config it came from.
   if (outbound.detour) return { unsupported: `${type}+detour` };

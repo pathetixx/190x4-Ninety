@@ -11,6 +11,7 @@ import {
   refreshSubscription,
   updateSubscription,
 } from "/lib/subscriptions.js";
+import { openConfirmModal } from "/lib/confirm-modal.js";
 import { askEnableHwid } from "/lib/hwid-prompt.js";
 import {
   configFormatName,
@@ -64,7 +65,7 @@ function parseConfigCached(text) {
   if (lastConfigParse.text === text) return lastConfigParse.result;
   const parsed = parseClientConfig(text);
   const { usable, skipped } = partitionNodes(parsed.profiles);
-  const result = { profiles: usable, skipped: parsed.skipped + skipped.length };
+  const result = { profiles: usable, skipped: parsed.skipped + skipped.length, pinRejected: parsed.pinRejected };
   lastConfigParse = { text, result };
   return result;
 }
@@ -135,9 +136,9 @@ function describeInput(raw) {
     return { ok: true, kind: "list", host: "" };
   }
   if (d.kind === "client-config") {
-    const { profiles } = parseConfigCached(d.content);
+    const { profiles, pinRejected } = parseConfigCached(d.content);
     if (!profiles.length) {
-      setDetection("unknown", "add.detUnknownK", escapeHtml(emptyConfigMessage(d.format) || t("add.errNoConfigs")));
+      setDetection("unknown", "add.detUnknownK", escapeHtml(emptyConfigMessage(d.format, pinRejected) || t("add.errNoConfigs")));
       return { ok: false, kind: "client-config", host: "" };
     }
     // How many nodes weren't taken is reported after adding (msgListSkipped):
@@ -349,10 +350,11 @@ export async function importAddInput(raw, userOverride = {}) {
   // Both sources are already validated. Some profiles (e.g. WireGuard)
   // cannot be represented by a share link.
   if (decision.kind === "client-config" || decision.kind === "list") {
-    const { profiles, skipped } = decision.kind === "client-config"
+    const { profiles, skipped, pinRejected } = decision.kind === "client-config"
       ? parseConfigCached(decision.content)
       : parseSubscriptionEntries(decision.content);
-    if (!profiles.length) throw new Error(emptyConfigMessage(decision.format) || t("add.errNoConfigs"));
+    if (!profiles.length) throw new Error(emptyConfigMessage(decision.format, pinRejected) || t("add.errNoConfigs"));
+    if (pinRejected) toast(t("subs.unsupportedPin"), "warn", 6000);
     const added = addParsedProfiles(profiles);
     // Deterministically activate the first profile of exactly this import.
     return {
@@ -382,13 +384,18 @@ export async function importAddInput(raw, userOverride = {}) {
   // (0 = auto/by the panel header); passed only when adding manually.
   setBusy(true, "add.detLoadingSub");
   let sub;
+  let approved = false;
+  const confirmHttp = async options => {
+    if (!approved) approved = await openConfirmModal(options) === true;
+    return approved;
+  };
   try {
-    sub = await addSubscriptionFromUrl(decision.url, userOverride.name || "", userOverride.intervalHours);
+    sub = await addSubscriptionFromUrl(decision.url, userOverride.name || "", userOverride.intervalHours, { confirmHttp });
   } catch (err) {
     // A panel with a device limit returns a 404 or a single placeholder node without the HWID:
     // the subscription looks broken, although it's simply missing the header.
     if (!err?.hwid?.required || !(await askEnableHwid())) throw err;
-    sub = await addSubscriptionFromUrl(decision.url, userOverride.name || "", userOverride.intervalHours, { hwid: true });
+    sub = await addSubscriptionFromUrl(decision.url, userOverride.name || "", userOverride.intervalHours, { hwid: true, confirmHttp });
   }
   // The placeholder may also have parsed as a regular server — then the list "was added"
   // but consists of it alone, and we still need to ask.
@@ -397,12 +404,9 @@ export async function importAddInput(raw, userOverride = {}) {
     sub = await refreshSubscription(sub.id);
   }
   if (sub.hwidSignal?.limitReached) toast(t("hwid.limitReached"), "warn", 7000);
-  // http:// — the subscription address and keys travel in plain text (visible to the ISP,
-  // and every refresh too). We don't block it (http panels exist), but we warn.
-  if (/^http:\/\//i.test(decision.url)) toast(t("add.httpWarn"), "warn", 6000);
   // Some of the panel's servers aren't accepted by the core; they were already dropped during parsing —
   // we say so directly, otherwise the counter silently diverges from the link's contents.
-  if (sub.skipped > 0) toast(t("subs.skippedNote", { n: sub.skipped }), "warn", 6000);
+  if (sub.skipped > 0) toast(sub.pinRejected ? t("subs.unsupportedPin") : t("subs.skippedNote", { n: sub.skipped }), "warn", 6000);
   const message = t("add.msgSub", { name: sub.name, srv: tn("prof.srvN", sub.profiles.length) });
   return {
     type: "sub",

@@ -19,6 +19,8 @@ use zeroize::Zeroizing;
 
 use crate::util::MutexExt;
 
+mod rekey;
+
 pub const DPAPI_MAGIC: &[u8] = b"N90DPAPI1";
 pub const PORTABLE_MAGIC: &[u8] = b"N90PORT1";
 const PORTABLE_SALT_BYTES: usize = 16;
@@ -42,8 +44,17 @@ static SECRET_IO_LOCK: Mutex<()> = Mutex::new(());
 /// Hold for the whole "read and decrypt" or "encrypt and
 /// write" of a container. Lock order: first your own storage lock, then
 /// this one; re-encryption itself takes only this one.
-pub(crate) fn secret_io_guard() -> std::sync::MutexGuard<'static, ()> {
-    SECRET_IO_LOCK.lock_recover()
+pub(crate) fn secret_io_guard() -> Result<std::sync::MutexGuard<'static, ()>, String> {
+    let guard = SECRET_IO_LOCK.lock_recover();
+    if crate::app_paths::is_portable() {
+        let dir = crate::app_paths::portable_data_dir()?.join("config");
+        if rekey::pending(&dir)? {
+            // A failed commit may have advanced the on-disk generation.
+            *passphrase_slot().lock_recover() = None;
+            rekey::recover(&dir)?;
+        }
+    }
+    Ok(guard)
 }
 
 fn passphrase_slot() -> &'static Mutex<Option<Zeroizing<String>>> {
@@ -100,7 +111,7 @@ pub struct PortableSecretStatus {
 /// All containers that go through `seal_for_app`. Backups are also
 /// on the list: a file left under the previous key is data that can no longer
 /// be opened.
-const PORTABLE_SECRET_FILES: [&str; 10] = [
+const PORTABLE_SECRET_FILES: [&str; 11] = [
     "config/state-backup.json",
     "config/state-backup.json.bak",
     "config/state-backup.json.legacy.bak",
@@ -111,17 +122,17 @@ const PORTABLE_SECRET_FILES: [&str; 10] = [
     "config/warp.json.bak",
     "config/warp.json.legacy.bak",
     "config/lan-auth.json",
+    "config/lan-auth.json.legacy.bak",
 ];
 
-fn portable_secret_files() -> Vec<PathBuf> {
-    let Ok(root) = crate::app_paths::portable_data_dir() else {
-        return Vec::new();
-    };
-    PORTABLE_SECRET_FILES
-        .iter()
-        .map(|name| root.join(name))
-        .filter(|path| path.is_file())
-        .collect()
+fn portable_secret_files() -> Result<Vec<PathBuf>, String> {
+    rekey::files(&crate::app_paths::portable_data_dir()?.join("config"))
+}
+
+pub(crate) fn is_temporary(path: &Path) -> bool {
+    path.file_name()
+        .and_then(|n| n.to_str())
+        .is_some_and(rekey::temporary)
 }
 
 fn file_is_portable_envelope(path: &Path) -> bool {
@@ -136,9 +147,9 @@ fn file_is_portable_envelope(path: &Path) -> bool {
 /// portable is locked: writing plain text over it would wipe data that
 /// can still be opened.
 fn portable_envelopes_on_disk() -> bool {
-    portable_secret_files()
-        .iter()
-        .any(|path| file_is_portable_envelope(path))
+    portable_secret_files().map_or(true, |files| {
+        files.iter().any(|path| file_is_portable_envelope(path))
+    })
 }
 
 /// Checking the password against an already existing container. Without it a typo on entry
@@ -146,61 +157,45 @@ fn portable_envelopes_on_disk() -> bool {
 /// writes went under the wrong password — there was nothing left to recover the data with.
 /// No envelope on disk is not an error: it's the first portable launch.
 fn verify_portable_passphrase(passphrase: &str) -> Result<(), String> {
-    for path in portable_secret_files() {
-        let Ok(bytes) = std::fs::read(&path) else {
-            continue;
-        };
-        if !is_portable_envelope(&bytes) {
-            continue;
+    verify_envelopes(portable_secret_files()?, passphrase)
+}
+
+fn verify_envelopes(files: Vec<PathBuf>, passphrase: &str) -> Result<(), String> {
+    for path in files {
+        let bytes = Zeroizing::new(
+            std::fs::read(path).map_err(|e| format!("read portable container: {e}"))?,
+        );
+        if is_portable_envelope(&bytes) {
+            let _plain = Zeroizing::new(unseal_portable(&bytes, passphrase)?);
         }
-        return unseal_portable(&bytes, passphrase).map(|_| ());
     }
     Ok(())
 }
 
-/// Transactional write of a prepared set of containers.
-///
-/// The caller must re-encrypt EVERYTHING into memory before the first call: a partially
-/// changed key would mean some profiles open with the old password,
-/// some with the new one, and neither opens everything. If the write still breaks off
-/// midway, we roll the already replaced files back to their original bytes.
-fn commit_portable_secrets(
-    staged: Vec<(PathBuf, Vec<u8>, Vec<u8>)>,
-    label: &str,
-) -> Result<(), String> {
-    let mut written: Vec<(PathBuf, Vec<u8>)> = Vec::new();
-    for (path, previous, sealed) in staged {
-        if let Err(error) = crate::atomic_file::write_bytes_replace(&path, &sealed, label) {
-            for (done, original) in written {
-                let _ = crate::atomic_file::write_bytes_replace(
-                    &done,
-                    &original,
-                    "portable secret rollback",
-                );
-            }
-            return Err(format!("{label} cancelled: {error}"));
-        }
-        written.push((path, previous));
-    }
-    Ok(())
+type PreparedSecret = (PathBuf, Zeroizing<Vec<u8>>);
+
+fn commit_portable_secrets(staged: Vec<PreparedSecret>, label: &str) -> Result<(), String> {
+    rekey::commit(&staged).map_err(|e| format!("{label}: {e}"))
 }
 
 /// Re-encrypting all containers under a new password.
 fn rekey_portable_secrets(current: &str, next: &str) -> Result<(), String> {
-    let mut staged: Vec<(PathBuf, Vec<u8>, Vec<u8>)> = Vec::new();
-    for path in portable_secret_files() {
-        let bytes = std::fs::read(&path)
-            .map_err(|error| format!("could not read {}: {error}", path.display()))?;
+    let mut staged = Vec::new();
+    for path in portable_secret_files()? {
+        let bytes = Zeroizing::new(
+            std::fs::read(&path)
+                .map_err(|error| format!("could not read portable container: {error}"))?,
+        );
         let plain = if is_portable_envelope(&bytes) {
             Zeroizing::new(unseal_portable(&bytes, current)?)
-        } else if is_plaintext_json(&bytes) {
-            Zeroizing::new(bytes.clone())
+        } else if is_plaintext_json(&bytes) || is_temporary(&path) {
+            bytes
         } else {
             // A DPAPI blob next to the portable storage isn't ours: we don't reissue
             // someone else's key and don't touch the file.
             continue;
         };
-        staged.push((path, bytes, seal_portable(&plain, next)?));
+        staged.push((path, Zeroizing::new(seal_portable(&plain, next)?)));
     }
     commit_portable_secrets(staged, "reissue portable secrets")
 }
@@ -217,15 +212,17 @@ fn rekey_portable_secrets(current: &str, next: &str) -> Result<(), String> {
 /// Already existing envelopes are left alone: their key is verified separately
 /// (`verify_portable_passphrase`), there is nothing to reissue.
 fn seal_plaintext_portable_secrets(passphrase: &str) -> Result<(), String> {
-    let mut staged: Vec<(PathBuf, Vec<u8>, Vec<u8>)> = Vec::new();
-    for path in portable_secret_files() {
-        let bytes = std::fs::read(&path)
-            .map_err(|error| format!("could not read {}: {error}", path.display()))?;
-        if !is_plaintext_json(&bytes) {
+    let mut staged = Vec::new();
+    for path in portable_secret_files()? {
+        let bytes = Zeroizing::new(
+            std::fs::read(&path)
+                .map_err(|error| format!("could not read portable container: {error}"))?,
+        );
+        // Preserve even a partial temporary copy: it may be the only salvageable one.
+        if is_portable_envelope(&bytes) || (!is_plaintext_json(&bytes) && !is_temporary(&path)) {
             continue;
         }
-        let plain = Zeroizing::new(bytes.clone());
-        staged.push((path, bytes, seal_portable(&plain, passphrase)?));
+        staged.push((path, Zeroizing::new(seal_portable(&bytes, passphrase)?)));
     }
     commit_portable_secrets(staged, "move portable secrets under a password")
 }
@@ -234,15 +231,17 @@ fn seal_plaintext_portable_secrets(passphrase: &str) -> Result<(), String> {
 /// transaction. Simply forgetting the key isn't possible — the files would stay encrypted, and
 /// on the next launch there would be nothing to open them with except the same password.
 fn unseal_portable_secrets(current: &str) -> Result<(), String> {
-    let mut staged: Vec<(PathBuf, Vec<u8>, Vec<u8>)> = Vec::new();
-    for path in portable_secret_files() {
-        let bytes = std::fs::read(&path)
-            .map_err(|error| format!("could not read {}: {error}", path.display()))?;
+    let mut staged = Vec::new();
+    for path in portable_secret_files()? {
+        let bytes = Zeroizing::new(
+            std::fs::read(&path)
+                .map_err(|error| format!("could not read portable container: {error}"))?,
+        );
         if !is_portable_envelope(&bytes) {
             continue;
         }
         let plain = unseal_portable(&bytes, current)?;
-        staged.push((path, bytes, plain));
+        staged.push((path, Zeroizing::new(plain)));
     }
     commit_portable_secrets(staged, "remove the portable password")
 }
@@ -283,11 +282,12 @@ pub fn migrate_legacy_blob(path: &Path, sealed: &[u8], label: &str) -> Result<()
 }
 
 #[tauri::command]
-pub fn portable_secrets_status() -> PortableSecretStatus {
+pub fn portable_secrets_status() -> Result<PortableSecretStatus, String> {
+    let _io = secret_io_guard()?;
     let portable = crate::app_paths::is_portable();
     let passphrase_configured = current_passphrase().ok().flatten().is_some();
     let locked = portable && !passphrase_configured && portable_envelopes_on_disk();
-    PortableSecretStatus {
+    Ok(PortableSecretStatus {
         portable,
         mode: if !portable {
             PortableSecretMode::Dpapi
@@ -300,7 +300,7 @@ pub fn portable_secrets_status() -> PortableSecretStatus {
         },
         passphrase_configured,
         locked,
-    }
+    })
 }
 
 /// Keeps the password only in the current process's memory. In the release UI this
@@ -310,7 +310,7 @@ pub fn configure_portable_passphrase(passphrase: String) -> Result<(), String> {
         return Err(crate::util::i18n_error("backend.secrets.portableOnly"));
     }
     validate_passphrase(&passphrase)?;
-    let _io = secret_io_guard();
+    let _io = secret_io_guard()?;
     // Two different actions under one command. No key in memory — this is
     // unlocking the session: the password must open what's already on disk, and
     // legacy plaintext must go under this same key right now. A key exists —
@@ -358,7 +358,7 @@ fn portable_secrets_clear_passphrase_blocking() -> Result<(), String> {
     if !crate::app_paths::is_portable() {
         return Err(crate::util::i18n_error("backend.secrets.portableOnly"));
     }
-    let _io = secret_io_guard();
+    let _io = secret_io_guard()?;
     match current_passphrase()? {
         Some(current) => unseal_portable_secrets(current.as_str())?,
         None if portable_envelopes_on_disk() => {
@@ -639,7 +639,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
     }
 
-    fn scratch_dir(label: &str) -> std::path::PathBuf {
+    pub(super) fn scratch_dir(label: &str) -> std::path::PathBuf {
         let root = std::env::temp_dir().join(format!(
             "ninety-{label}-{}-{}",
             std::process::id(),
@@ -664,7 +664,7 @@ mod tests {
         std::fs::write(&plain, legacy).unwrap();
 
         let sealed = seal_portable(legacy, "correct horse battery staple").unwrap();
-        let staged = vec![(plain.clone(), legacy.to_vec(), sealed)];
+        let staged = vec![(plain.clone(), Zeroizing::new(sealed))];
         commit_portable_secrets(staged, "test seal").unwrap();
 
         let stored = std::fs::read(&plain).unwrap();
@@ -675,6 +675,23 @@ mod tests {
             legacy
         );
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn unlock_checks_all_passwords_including_temporary_backups() {
+        let root = scratch_dir("all-envelopes");
+        let primary = root.join("profile-store.v1");
+        let backup = root.join(".profile-store.v1.2.3.tmp");
+        let password = "test generation one";
+        std::fs::write(&primary, seal_portable(b"{}", password).unwrap()).unwrap();
+        std::fs::write(
+            &backup,
+            seal_portable(b"{}", "test generation two").unwrap(),
+        )
+        .unwrap();
+        assert_eq!(rekey::files(&root).unwrap().len(), 2);
+        assert!(verify_envelopes(vec![primary, backup], password).is_err());
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     // A locked portable is detected by the file prefix: a short or
@@ -703,19 +720,19 @@ mod tests {
     // A partially applied key would mean some containers open with
     // the old password, some with the new one, and neither opens everything.
     #[test]
-    fn a_failed_write_rolls_every_replaced_container_back() {
+    fn preparation_failure_preserves_every_original_container() {
         let root = scratch_dir("secret-commit");
         let first = root.join("state-backup.json");
         let original = br#"{"a":1}"#;
         std::fs::write(&first, original).unwrap();
         // The second target is a DIRECTORY: writing to it will certainly fail,
-        // and the commit must return the first file to its original bytes.
+        // and preparation must leave the first file untouched.
         let blocked = root.join("profile-store.v1");
         std::fs::create_dir_all(&blocked).unwrap();
 
         let staged = vec![
-            (first.clone(), original.to_vec(), b"sealed-one".to_vec()),
-            (blocked, Vec::new(), b"sealed-two".to_vec()),
+            (first.clone(), Zeroizing::new(b"sealed-one".to_vec())),
+            (blocked, Zeroizing::new(b"sealed-two".to_vec())),
         ];
         assert!(commit_portable_secrets(staged, "test commit").is_err());
         assert_eq!(std::fs::read(&first).unwrap(), original);

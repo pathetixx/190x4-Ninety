@@ -236,8 +236,10 @@ fn relaunch_elevated(
 /// The frontend has already stopped the engines; on success the process exits right here, as in
 /// relaunch_elevated: the new instance waits for it to exit via --wait-parent.
 #[tauri::command]
-fn portable_update_apply(app: tauri::AppHandle, version: String) -> Result<(), String> {
-    portable_update::apply_and_launch(&version)?;
+async fn portable_update_apply(app: tauri::AppHandle, version: String) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || portable_update::apply_and_launch(&version))
+        .await
+        .map_err(|e| format!("portable update verification interrupted: {e}"))??;
     if let Some(state) = app.try_state::<SingboxState>() {
         vpn::force_cleanup(&app, &state);
     }

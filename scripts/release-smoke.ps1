@@ -1,5 +1,7 @@
 param(
-  [string]$LatestJson = "latest.json"
+  [string]$LatestJson = "latest.json",
+  [switch]$Unsigned,
+  [switch]$MetadataOnly
 )
 
 $ErrorActionPreference = "Stop"
@@ -16,27 +18,54 @@ function Assert-Release([bool]$Condition, [string]$Message) {
 $config = Get-Content "src-tauri/tauri.conf.json" -Raw | ConvertFrom-Json
 $version = [string]$config.version
 $releaseDir = "src-tauri/target/release"
-$app = Get-Item "$releaseDir/ninety.exe"
 $nsis = @(Get-ChildItem "$releaseDir/bundle/nsis/*$version*-setup.exe")
 $msi = @(Get-ChildItem "$releaseDir/bundle/msi/*$version*.msi")
 $sigs = @(Get-ChildItem "$releaseDir/bundle/nsis/*$version*-setup.exe.sig")
 $portableZips = @(Get-ChildItem "$releaseDir/portable/*$version*_windows-x64-portable.zip")
 $portableDir = Join-Path $releaseDir "portable/Ninety"
-$portableApp = Get-Item (Join-Path $portableDir "Ninety.exe")
-
-Assert-Release ($app.Length -gt 2MB) "Ninety.exe отсутствует либо подозрительно мал"
 Assert-Release ($nsis.Count -eq 1) "ожидался ровно один NSIS installer"
 Assert-Release ($msi.Count -eq 1) "ожидался ровно один MSI installer"
-Assert-Release ($sigs.Count -eq 1) "ожидалась ровно одна Tauri updater signature"
 Assert-Release ($portableZips.Count -eq 1) "ожидался ровно один Portable ZIP"
 Assert-Release ($nsis[0].Length -gt 5MB) "NSIS installer подозрительно мал"
 Assert-Release ($msi[0].Length -gt 5MB) "MSI installer подозрительно мал"
-Assert-Release ($sigs[0].Length -gt 32) "Tauri updater signature пуста"
 Assert-Release ($portableZips[0].Length -gt 5MB) "Portable ZIP подозрительно мал"
 Assert-Release ($nsis[0].Name -match [regex]::Escape($version)) "версия отсутствует в имени NSIS"
 Assert-Release ($msi[0].Name -match [regex]::Escape($version)) "версия отсутствует в имени MSI"
 Assert-Release ($portableZips[0].Name -match [regex]::Escape($version)) "версия отсутствует в имени Portable ZIP"
 
+if ($Unsigned) {
+  Assert-Release (-not $MetadataOnly) "Metadata checks require signed artifacts"
+  Assert-Release ($sigs.Count -eq 0) "Unexpected updater signature during build"
+} else {
+  Assert-Release ($sigs.Count -eq 1) "Expected exactly one Tauri updater signature"
+  Assert-Release ($sigs[0].Length -gt 32) "Empty Tauri updater signature"
+}
+if ($MetadataOnly) { Assert-Release (Test-Path $LatestJson) "Missing update metadata" }
+if (-not $Unsigned -and (Test-Path $LatestJson)) {
+  $latest = Get-Content $LatestJson -Raw | ConvertFrom-Json
+  $platform = $latest.platforms.'windows-x86_64'
+  $expectedUrl = "https://github.com/pathetixx/190x4-Ninety/releases/download/$($env:GITHUB_REF_NAME)/$($nsis[0].Name)"
+  Assert-Release ([string]$latest.version -eq $version) "Version mismatch in latest.json"
+  Assert-Release ($null -ne $platform) "Missing windows-x86_64 in latest.json"
+  Assert-Release (-not [string]::IsNullOrWhiteSpace([string]$platform.signature)) "Missing installer signature in latest.json"
+  Assert-Release ([string]$platform.signature -eq (Get-Content $sigs[0].FullName -Raw).Trim()) `
+    "Installer signature does not match latest.json"
+  Assert-Release ([string]$platform.url -eq $expectedUrl) "Installer URL does not match latest.json"
+  $portablePlatform = $latest.platforms.'windows-x86_64-portable'
+  $portableSigPath = "$($portableZips[0].FullName).sig"
+  $expectedPortableUrl = "https://github.com/pathetixx/190x4-Ninety/releases/download/$($env:GITHUB_REF_NAME)/$($portableZips[0].Name)"
+  Assert-Release ($null -ne $portablePlatform) "Missing windows-x86_64-portable in latest.json"
+  Assert-Release (Test-Path $portableSigPath) "Missing Portable ZIP signature"
+  Assert-Release ([string]$portablePlatform.signature -eq (Get-Content $portableSigPath -Raw).Trim()) `
+    "Portable ZIP signature does not match latest.json"
+  Assert-Release ([string]$portablePlatform.url -eq $expectedPortableUrl) "Portable ZIP URL does not match latest.json"
+}
+
+if ($MetadataOnly) { return }
+
+$app = Get-Item "$releaseDir/ninety.exe"
+$portableApp = Get-Item (Join-Path $portableDir "Ninety.exe")
+Assert-Release ($app.Length -gt 2MB) "Missing or unexpectedly small Ninety.exe"
 $portableFiles = @(
   "Ninety.exe",
   "Ninety.portable",
@@ -86,26 +115,6 @@ $sidecars = @(
 foreach ($sidecar in $sidecars) {
   $file = Get-Item $sidecar.Path
   Assert-Release ($file.Length -gt $sidecar.Min) "$($sidecar.Path) отсутствует либо подозрительно мал"
-}
-
-if (Test-Path $LatestJson) {
-  $latest = Get-Content $LatestJson -Raw | ConvertFrom-Json
-  $platform = $latest.platforms.'windows-x86_64'
-  $expectedUrl = "https://github.com/pathetixx/190x4-Ninety/releases/download/$($env:GITHUB_REF_NAME)/$($nsis[0].Name)"
-  Assert-Release ([string]$latest.version -eq $version) "версия latest.json не совпадает"
-  Assert-Release ($null -ne $platform) "в latest.json нет windows-x86_64"
-  Assert-Release (-not [string]::IsNullOrWhiteSpace([string]$platform.signature)) "в latest.json нет signature"
-  Assert-Release ([string]$platform.signature -eq (Get-Content $sigs[0].FullName -Raw).Trim()) `
-    "signature latest.json не совпадает с .sig"
-  Assert-Release ([string]$platform.url -eq $expectedUrl) "URL latest.json не совпадает с installer"
-  $portablePlatform = $latest.platforms.'windows-x86_64-portable'
-  $portableSigPath = "$($portableZips[0].FullName).sig"
-  $expectedPortableUrl = "https://github.com/pathetixx/190x4-Ninety/releases/download/$($env:GITHUB_REF_NAME)/$($portableZips[0].Name)"
-  Assert-Release ($null -ne $portablePlatform) "в latest.json нет windows-x86_64-portable"
-  Assert-Release (Test-Path $portableSigPath) "нет подписи Portable ZIP"
-  Assert-Release ([string]$portablePlatform.signature -eq (Get-Content $portableSigPath -Raw).Trim()) `
-    "signature Portable в latest.json не совпадает с .zip.sig"
-  Assert-Release ([string]$portablePlatform.url -eq $expectedPortableUrl) "URL Portable в latest.json не совпадает с ZIP"
 }
 
 # A full Tauri boot without network/VPN. --ci-smoke checks the backend ping and itself

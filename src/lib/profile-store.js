@@ -20,6 +20,10 @@ const PROFILE_KEYS = [
   STORAGE_KEYS.proxySelection,
 ];
 
+export function isProfileStoreKey(key) {
+  return PROFILE_KEYS.includes(key);
+}
+
 function storageOrNull(storage = globalThis.localStorage) {
   try { return storage || null; } catch { return null; }
 }
@@ -225,7 +229,11 @@ function mirrorLegacyState(storage = storageRef) {
 function syncLegacyBeforeReady() {
   if (initialized) return;
   const currentStorage = storageOrNull();
-  if (currentStorage && currentStorage !== storageRef) storageRef = currentStorage;
+  if (currentStorage && currentStorage !== storageRef) {
+    storageRef = currentStorage;
+    pendingLocalMutation = false;
+  }
+  if (pendingLocalMutation && profileStoreHasBackend()) return;
   // Tests and the browser preview can replace or mutate the Web Storage object
   // before the Rust bridge is ready.  Re-read it on every legacy-fallback call
   // so a cleared storage cannot be mistaken for the previous in-memory state.
@@ -372,7 +380,7 @@ function publish(next, { quietTooLarge = false } = {}) {
     if (!initialized) pendingLocalMutation = true;
     // In degradation mutations stay in memory only: an open copy of secrets
     // on disk is a worse outcome than losing changes until a restart.
-    if (!backendDegraded) mirrorLegacyState();
+    if (!profileStoreHasBackend()) mirrorLegacyState();
   }
   emit("ninety:profile-store-changed", { revision });
   return result;
@@ -411,7 +419,7 @@ export async function initializeProfileStore({ invoke = null, storage = null } =
   backendEnabled = typeof invokeRef === "function";
   initPromise = (async () => {
     const legacy = readLegacy(storageRef);
-    state = legacy.store;
+    if (!pendingLocalMutation) state = legacy.store;
     if (!backendEnabled) {
       initialized = true;
       pendingLocalMutation = false;
@@ -644,12 +652,17 @@ export async function restoreProfileStoreFromBackup(snapshot) {
   state = next;
   try {
     const result = await enqueuePersist({ notify: false });
-    if (!backendEnabled && !backendDegraded) mirrorLegacyState();
+    if (!profileStoreHasBackend()) mirrorLegacyState();
     if (backendEnabled && !result?.persisted) throw new Error("profile store restore was not persisted");
     emit("ninety:profile-store-changed", { revision });
     return true;
   } catch {
     state = previous;
+    // Keep the only recoverable snapshot intact until restart or an explicit clear.
+    if (profileStoreHasBackend()) {
+      backendEnabled = false;
+      backendDegraded = true;
+    }
     emit("ninety:profile-store-error", { stage: "restore" });
     return false;
   }

@@ -10,15 +10,15 @@
 
 import { STORAGE_KEYS, shouldBackupStorageKey, shouldRestoreStorageKey } from "/lib/storage-policy.js";
 import {
+  isProfileStoreKey,
   profileStoreBackupEntries,
+  profileStoreHasBackend,
   profileStoreIsDegraded,
   profileStoreIsPersisted,
   restoreProfileStoreFromBackup,
 } from "/lib/profile-store.js";
 import { localizedInvoke } from "/lib/backend-errors.js";
 
-// "Storage is alive" markers: if there's at least one, no restore is needed.
-const CORE_KEYS = ["ninety.options.v1", "ninety.profiles.v1", "ninety.subscriptions.v1"];
 const BACKUP_SCHEMA_VERSION = 2;
 
 const invoke = localizedInvoke(window.__TAURI__?.core?.invoke)
@@ -29,6 +29,7 @@ function snapshot({ includeUpdateResume = false } = {}) {
   let storedKeys = 0;
   for (let i = 0; i < localStorage.length; i++) {
     const k = localStorage.key(i);
+    if (profileStoreHasBackend() && isProfileStoreKey(k)) continue;
     // The session resume marker is needed only in the snapshot taken right before
     // OTA. In a regular backup it must not survive an arbitrary restart.
     if (!shouldBackupStorageKey(k) && !(includeUpdateResume && k === STORAGE_KEYS.updateResume)) continue;
@@ -200,24 +201,18 @@ export async function restoreIfEmpty() {
   try { parsed = JSON.parse(raw); } catch { return false; }
   const snap = unwrapSnapshotEnvelope(parsed);
   if (!validateSnapshot(snap)) return false;
-  const profileKeys = new Set(Object.keys(profileStoreBackupEntries()));
-  // The profiles are intact — they must not be touched: the backup may be older than the live store.
-  // Then we restore only the settings we came here for.
-  const profileRestored = integrity.profiles
-    ? true
-    : await restoreProfileStoreFromBackup(snap);
+  // Recheck after IPC: the live stores may have changed while reading the backup.
+  const native = profileStoreHasBackend();
+  const live = storageIntegrity();
+  const profileRestored = !live.profiles && native && await restoreProfileStoreFromBackup(snap);
+  const restoreSettings = !storageIntegrity().settings;
   const entries = Object.entries(snap).filter(([k, v]) =>
     !k.startsWith("__")
     && (shouldRestoreStorageKey(k) || k === STORAGE_KEYS.updateResume)
-    // If the Rust store accepted the snapshot, its profile fields have
-    // already been restored and must not be copied back into WebView storage.
-    // If IPC failed, keep the legacy fallback path alive instead of dropping
-    // the only recoverable copy of profiles/subscriptions. A degraded store is
-    // different: its data stays on disk, and copying credentials into WebView
-    // storage as plain text would only look like a restore.
-    && (!profileKeys.has(k) || (!profileRestored && !profileStoreIsDegraded()))
+    && (isProfileStoreKey(k) ? !native && !live.profiles : restoreSettings)
+    && (k !== STORAGE_KEYS.updateResume || !native || profileRestored)
     && typeof v === "string");
-  if (!entries.length) return false;
+  if (!entries.length) return profileRestored;
 
   // Web Storage has no transaction API: we stage in memory, then
   // check every write; on any exception we restore the original set.
@@ -241,7 +236,11 @@ export async function restoreIfEmpty() {
     if (localStorage.getItem(k) === v) restored++;
   }
   if (restored > 0) {
-    try { sessionStorage.setItem(ATTEMPT_KEY, "1"); } catch {}
+    // When only settings succeeded, the reload must retry the native write.
+    // Settings will be intact then, so another failed write cannot loop.
+    if (!native || live.profiles || profileRestored) {
+      try { sessionStorage.setItem(ATTEMPT_KEY, "1"); } catch {}
+    }
     return true;
   }
   return false;
@@ -281,7 +280,6 @@ export function validateSnapshot(snap) {
 // autostart came up with default settings. So we answer the two
 // questions separately.
 export function storageIntegrity() {
-  const snap = Object.fromEntries(CORE_KEYS.map(k => [k, localStorage.getItem(k)]));
   const liveProfileEntries = profileStoreBackupEntries();
   let hasLiveProfileData = false;
   try {
@@ -291,13 +289,11 @@ export function storageIntegrity() {
       || !!liveProfileEntries[STORAGE_KEYS.subscriptionActive]
       || Object.keys(JSON.parse(liveProfileEntries[STORAGE_KEYS.proxySelection] || "{}")).length > 0;
   } catch {}
-  const profiles = profileStoreIsPersisted() || hasLiveProfileData;
-  // loadOptions() deliberately keeps defaults in memory and doesn't write a plaintext blob,
-  // so the absence of the settings key by itself doesn't mean a loss yet — but
-  // with live profiles that's exactly what it is: a working session always saves options.
-  const settings = localStorage.getItem(STORAGE_KEYS.options) != null;
-  if (!settings && profiles) snap[STORAGE_KEYS.options] = "{}";
-  Object.assign(snap, liveProfileEntries);
-  return { profiles: profiles && validateSnapshot(snap), settings };
+  const profiles = profileStoreIsPersisted() || (hasLiveProfileData
+    && validateSnapshot({ ...liveProfileEntries, [STORAGE_KEYS.options]: "{}" }));
+  const options = localStorage.getItem(STORAGE_KEYS.options);
+  const settings = !!parseJsonKey({ options }, "options",
+    value => !!value && typeof value === "object" && !Array.isArray(value));
+  return { profiles, settings };
 }
 

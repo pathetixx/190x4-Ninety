@@ -99,3 +99,15 @@ test("полностью живое хранилище восстановлен�
   assert.equal(integrity.settings, true);
   assert.equal(await restoreIfEmpty(), false);
 });
+
+test("corrupt settings never roll back a healthy native profile", async () => {
+  for (const raw of ["{", "null", "[]"]) {
+    localStorage.setItem("ninety.options.v1", raw);
+    sessionStorage.clear();
+    assert.deepEqual(storageIntegrity(), { profiles: true, settings: false });
+    assert.equal(await restoreIfEmpty(), true);
+    assert.equal(loadProfilesFromStore()[0].id, "p-live");
+    assert.deepEqual(replaceCalls, []);
+    assert.equal(localStorage.getItem("ninety.profiles.active"), null);
+  }
+});

@@ -38,6 +38,14 @@ test("«очистить данные» снимает карантин: пер�
   assert.equal(isNodeQuarantined({ ...node, id: "new-id", stableId: "new-stable" }), false);
 });
 
+test("WebView deletion failures prevent a successful cleanup result", () => {
+  const remove = localStorage.removeItem;
+  localStorage.setItem(STORAGE_KEYS.profiles, "[]");
+  localStorage.removeItem = () => {};
+  try { assert.throws(() => clearProfileStorage(), /cleanup incomplete/); }
+  finally { localStorage.removeItem = remove; localStorage.clear(); }
+});
+
 test("рантайм-телеметрия не уезжает в durable-бэкап", () => {
   for (const key of [
     STORAGE_KEYS.nodeQuarantine,

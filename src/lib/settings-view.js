@@ -15,6 +15,7 @@ import { relativeTime } from "/lib/relative-time.js";
 import { STORAGE_KEYS } from "/lib/storage-policy.js";
 import { a11ySwitchAll } from "/lib/switch-a11y.js";
 import { applyLinkHandlers } from "/lib/link-handlers.js";
+import { requestPortablePassword } from "/lib/portable-password.js";
 import { openConfirmModal } from "/lib/confirm-modal.js";
 import { DEFAULT_THEME_ID, THEMES, isThemeId } from "/lib/themes.js";
 import { isHighContrast, setHighContrast } from "/lib/contrast.js";
@@ -524,7 +525,10 @@ export function mountSettings(root, opts = {}) {
         event.preventDefault();
         event.stopPropagation();
         const wasLocked = locked;
-        const passphrase = window.prompt(wasLocked ? t("portable.recoveryPrompt") : t("portable.prompt"));
+        const passphrase = await requestPortablePassword({
+          message: wasLocked ? t("portable.recoveryPrompt") : t("portable.prompt"),
+          creating: !wasLocked,
+        });
         if (passphrase == null || passphrase === "") return;
         try {
           await invoke("portable_secrets_set_passphrase", { passphrase });

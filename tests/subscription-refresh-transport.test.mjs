@@ -85,6 +85,44 @@ function panel({ json = JSON_BODY, links = LINKS } = {}) {
   return calls;
 }
 
+test("HTTP consent precedes the first request and covers only the approved URL", async () => {
+  globalThis.localStorage = makeStorage();
+  const url = "http://panel.example/sub";
+  const calls = panel();
+  const decline = async ({ title }) => {
+    assert.equal(title, "panel.example");
+    return false;
+  };
+  await assert.rejects(addSubscriptionFromUrl(url, "", null, { hwid: true, confirmHttp: decline }),
+    { code: "http_consent_required" });
+  await saveSubscriptions([{ id: "legacy", url, profiles: [] }]);
+  await assert.rejects(refreshSubscription("legacy"), { code: "http_consent_required" });
+  assert.equal(calls.length, 0);
+  await refreshSubscription("legacy", { confirmHttp: async () => true });
+  assert.ok(calls.length > 0);
+  calls.length = 0;
+  await refreshSubscription("legacy");
+  assert.ok(calls.length > 0);
+  await saveSubscriptions(loadSubscriptions().map(s => ({ ...s, url: url + "/changed" })));
+  calls.length = 0;
+  await assert.rejects(refreshSubscription("legacy"), { code: "http_consent_required" });
+  assert.equal(calls.length, 0);
+});
+
+test("unsupported TLS pins do not replace working servers on refresh", async () => {
+  globalThis.localStorage = makeStorage();
+  const url = "https://panel.example/pinned";
+  const profiles = [{ id: "original" }];
+  await saveSubscriptions([{ id: "existing", url, profiles }]);
+  const body = JSON.stringify({ outbounds: [{
+    type: "trojan", server: "demo.example", server_port: 443, password: "example",
+    tls: { enabled: true, certificate_public_key_sha256: [Buffer.alloc(32).toString("base64")] },
+  }] });
+  panel({ links: body });
+  await assert.rejects(refreshSubscription("existing"), error => error.message === t("subs.unsupportedPin"));
+  assert.deepEqual(loadSubscriptions()[0].profiles, profiles);
+});
+
 async function jsonSubscription(url) {
   globalThis.localStorage = makeStorage();
   panel();

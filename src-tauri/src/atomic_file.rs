@@ -46,7 +46,7 @@ fn wide_path_for_win32(path: &Path) -> Vec<u16> {
 }
 
 #[cfg(target_os = "windows")]
-fn replace_file(tmp: &Path, to: &Path, label: &str) -> Result<(), String> {
+pub(crate) fn replace_file(tmp: &Path, to: &Path, label: &str) -> Result<(), String> {
     use windows::core::PCWSTR;
     use windows::Win32::Storage::FileSystem::{
         MoveFileExW, MOVEFILE_REPLACE_EXISTING, MOVEFILE_WRITE_THROUGH,
@@ -66,7 +66,7 @@ fn replace_file(tmp: &Path, to: &Path, label: &str) -> Result<(), String> {
 }
 
 #[cfg(not(target_os = "windows"))]
-fn replace_file(tmp: &Path, to: &Path, label: &str) -> Result<(), String> {
+pub(crate) fn replace_file(tmp: &Path, to: &Path, label: &str) -> Result<(), String> {
     std::fs::rename(tmp, to).map_err(|e| format!("replace {label}: {e}"))
 }
 

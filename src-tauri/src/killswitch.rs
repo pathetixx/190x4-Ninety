@@ -62,6 +62,8 @@ struct KillSwitchLease {
     /// must remain armed after a failed restart; only verified final runtime
     /// policy is allowed to release it.
     transition: bool,
+    strict_generation: Option<u64>,
+    guarded_generation: u64,
 }
 
 /// Active WFP dynamic sessions. Usually there is one. If Windows refused to
@@ -128,6 +130,7 @@ pub(crate) fn arm_policy(
     allow_lan: Option<bool>,
     tun_interface: Option<String>,
     strict_tunnel: Option<bool>,
+    strict_generation: Option<u64>,
 ) -> Result<(), String> {
     // allow_lan=true (by default — tied to route.bypassLan in the frontend): along
     // with loopback we also let private subnets through so the armed block doesn't break printers/
@@ -135,8 +138,8 @@ pub(crate) fn arm_policy(
     // "for no apparent reason". Regular TUN doesn't need WFP; strict TUN passes
     // strict_tunnel=true and always installs the filter.
     let allow_lan = allow_lan.unwrap_or(true);
-    state.bump_version();
     let mut guard = state.leases.lock_recover();
+    state.bump_version();
     #[cfg(target_os = "windows")]
     {
         let strict_tunnel = strict_tunnel.unwrap_or(false);
@@ -160,6 +163,7 @@ pub(crate) fn arm_policy(
         // blocking the network. After success, the swap and closing the old one are safe.
         let mut lease = unsafe { win::arm(&exes, allow_lan, tun_interface)? };
         lease.transition = false;
+        lease.strict_generation = strict_generation;
         // Take ONLY the user policy for replacement. The transitional
         // barrier lives separately: only transition_release may remove it,
         // and only after the new runtime has been verified. The old
@@ -191,7 +195,13 @@ pub(crate) fn arm_policy(
     }
     #[cfg(not(target_os = "windows"))]
     {
-        let _ = (allow_lan, tun_interface, strict_tunnel);
+        let _ = (
+            allow_lan,
+            tun_interface,
+            strict_tunnel,
+            strict_generation,
+            &mut guard,
+        );
         Err("kill switch is Windows-only".into())
     }
 }
@@ -199,12 +209,21 @@ pub(crate) fn arm_policy(
 /// Arms a separate fail-closed WFP transition barrier.  This intentionally
 /// does not replace the user's persistent policy: both leases coexist until a
 /// new runtime has been verified and its final policy is confirmed.
-pub(crate) fn transition_arm(state: &KillSwitchState, strict_tunnel: bool) -> Result<(), String> {
-    state.bump_version();
+pub(crate) fn transition_arm(
+    state: &KillSwitchState,
+    strict_tunnel: bool,
+    generation: u64,
+) -> Result<(), String> {
     let mut guard = state.leases.lock_recover();
+    state.bump_version();
     #[cfg(target_os = "windows")]
     {
-        if guard.iter().any(|lease| lease.transition) {
+        let mut alive = false;
+        for lease in guard.iter_mut().filter(|lease| lease.transition) {
+            lease.guarded_generation = generation;
+            alive |= unsafe { win::session_alive(*lease) };
+        }
+        if alive {
             return Ok(());
         }
         let exes = engine_exe_paths(false)?;
@@ -226,12 +245,13 @@ pub(crate) fn transition_arm(state: &KillSwitchState, strict_tunnel: bool) -> Re
             Err(error) => return Err(error),
         };
         lease.transition = true;
+        lease.guarded_generation = generation;
         guard.push(lease);
         Ok(())
     }
     #[cfg(not(target_os = "windows"))]
     {
-        let _ = &mut guard;
+        let _ = (&mut guard, strict_tunnel, generation);
         Err("transition barrier is Windows-only".into())
     }
 }
@@ -244,51 +264,67 @@ pub(crate) fn transition_active(state: &KillSwitchState) -> bool {
         .any(|lease| lease.transition)
 }
 
-/// Whether there is an active USER policy (not a transitional barrier).
-///
-/// Needed by whoever decides to remove the barrier: in a strict session it may be released
-/// only once the final fail-closed filter is already assembled, otherwise removing it would open
-/// the very window the barrier was installed to close. Liveness of the set is not
-/// checked here — `is_active` does that with its cache and the BFE probe.
-pub(crate) fn policy_lease_active(state: &KillSwitchState) -> bool {
-    state
-        .leases
-        .lock_recover()
-        .iter()
-        .any(|lease| !lease.transition)
+// A cached aggregate cannot prove the identity or liveness of the final policy.
+// Keep the lease lock through the fresh BFE check and the last close.
+fn release_verified_leases(
+    leases: &mut Vec<KillSwitchLease>,
+    generation: u64,
+    strict: bool,
+    alive: impl Fn(KillSwitchLease) -> bool,
+    close: impl Fn(KillSwitchLease) -> Result<(), String>,
+) -> Result<bool, String> {
+    if generation == 0
+        || leases
+            .iter()
+            .any(|l| l.transition && l.guarded_generation >= generation)
+    {
+        return Err("stale transition generation".into());
+    }
+    if strict {
+        let mut policies = leases.iter().filter(|l| !l.transition);
+        let policy = policies.next().ok_or("strict policy missing")?;
+        if policies.next().is_some()
+            || policy.strict_generation != Some(generation)
+            || !alive(*policy)
+        {
+            return Err("strict WFP policy unconfirmed".into());
+        }
+    }
+    let mut released = false;
+    while let Some(index) = leases.iter().position(|l| l.transition) {
+        close(leases[index])?;
+        leases.remove(index);
+        released = true;
+    }
+    Ok(released)
 }
 
-/// Releases only temporary transition leases.  Call this solely after the
-/// replacement runtime, identity, listener, dataplane and final user policy
-/// have all been verified; failures deliberately preserve the barrier.
-pub(crate) fn transition_release(state: &KillSwitchState) -> Result<(), String> {
-    state.bump_version();
+pub(crate) fn transition_release(
+    state: &KillSwitchState,
+    generation: u64,
+    strict: bool,
+) -> Result<bool, String> {
     let mut guard = state.leases.lock_recover();
+    state.bump_version();
     #[cfg(target_os = "windows")]
     {
-        let transitions: Vec<_> = guard
-            .iter()
-            .copied()
-            .filter(|lease| lease.transition)
-            .collect();
-        let mut errors = Vec::new();
-        for lease in transitions {
-            if let Err(error) = unsafe { win::disarm(lease) } {
-                errors.push(error);
-            } else if let Some(index) = guard.iter().position(|item| item.handle == lease.handle) {
-                guard.remove(index);
-            }
-        }
-        if errors.is_empty() {
-            Ok(())
-        } else {
-            Err(errors.join("; "))
-        }
+        release_verified_leases(
+            &mut guard,
+            generation,
+            strict,
+            |lease| unsafe { win::session_alive(lease) },
+            |lease| unsafe { win::disarm(lease) },
+        )
     }
     #[cfg(not(target_os = "windows"))]
     {
-        let _ = &mut guard;
-        Ok(())
+        release_verified_leases(
+            &mut guard,
+            generation,
+            strict,
+            |_| false,
+            |_| Err("WFP unavailable".into()),
+        )
     }
 }
 
@@ -311,7 +347,27 @@ pub async fn killswitch_arm(
 ) -> Result<(), String> {
     tauri::async_runtime::spawn_blocking(move || {
         let state = app.state::<KillSwitchState>();
-        arm_policy(&state, allow_lan, tun_interface, strict_tunnel)
+        let strict_generation = if strict_tunnel == Some(true)
+            && tun_interface
+                .as_deref()
+                .is_some_and(|s| !s.trim().is_empty())
+        {
+            let generation =
+                crate::vpn::active_runtime_generation(&app.state::<crate::vpn::SingboxState>())?;
+            if generation == 0 {
+                return Err("strict policy requires an active runtime".into());
+            }
+            Some(generation)
+        } else {
+            None
+        };
+        arm_policy(
+            &state,
+            allow_lan,
+            tun_interface,
+            strict_tunnel,
+            strict_generation,
+        )
     })
     .await
     .map_err(|e| format!("waiting for the kill switch to turn on failed: {e}"))?
@@ -330,8 +386,8 @@ pub async fn killswitch_disarm(app: tauri::AppHandle) -> Result<(), String> {
 }
 
 fn disarm_policy(state: &KillSwitchState) -> Result<(), String> {
-    state.bump_version();
     let mut guard = state.leases.lock_recover();
+    state.bump_version();
     #[cfg(target_os = "windows")]
     {
         let leases: Vec<_> = guard.drain(..).collect();
@@ -420,8 +476,8 @@ fn probe_active(state: &KillSwitchState) -> bool {
 // Remove the engine on app exit (in case the frontend didn't get to it) — the filters
 // go away with the process anyway (dynamic session), but we close it explicitly.
 pub fn force_disarm(state: &KillSwitchState) {
-    state.bump_version();
     let mut guard = state.leases.lock_recover();
+    state.bump_version();
     for lease in guard.drain(..) {
         #[cfg(target_os = "windows")]
         let _ = unsafe { win::disarm(lease) };
@@ -460,6 +516,46 @@ fn engine_exe_paths(include_controller: bool) -> Result<Vec<String>, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_a_live_final_policy_for_the_new_generation_can_release_the_barrier() {
+        let barrier = KillSwitchLease {
+            handle: 1,
+            sublayer: 0,
+            block_filters: [0; 2],
+            transition: true,
+            strict_generation: None,
+            guarded_generation: 7,
+        };
+        let final_policy = KillSwitchLease {
+            handle: 2,
+            transition: false,
+            strict_generation: Some(8),
+            ..barrier
+        };
+        let mut leases = vec![barrier, final_policy];
+        for generation in [7, 9] {
+            assert!(
+                release_verified_leases(&mut leases, generation, true, |_| true, |_| panic!())
+                    .is_err()
+            );
+        }
+        assert!(
+            release_verified_leases(&mut leases, 8, true, |l| l.transition, |_| panic!()).is_err()
+        );
+        leases[1].strict_generation = None;
+        assert!(release_verified_leases(&mut leases, 8, true, |_| true, |_| panic!()).is_err());
+        leases[1] = final_policy;
+        assert!(
+            release_verified_leases(&mut leases, 8, true, |_| true, |_| Err("busy".into()))
+                .is_err()
+        );
+        assert_eq!(leases.len(), 2);
+        assert!(release_verified_leases(&mut leases, 8, true, |_| true, |_| Ok(())).unwrap());
+        assert_eq!(leases.len(), 1);
+        assert!(!leases[0].transition);
+        assert!(release_verified_leases(&mut leases, 8, true, |_| false, |_| panic!()).is_err());
+    }
 
     // The cache must reflect exactly the lease set it was taken on: otherwise
     // after rearming, the UI and the verifier would see the previous answer.
@@ -571,6 +667,8 @@ mod win {
                     sublayer: sublayer_id,
                     block_filters,
                     transition: false,
+                    strict_generation: None,
+                    guarded_generation: 0,
                 })
             }
             Err(e) => {

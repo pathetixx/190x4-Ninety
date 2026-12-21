@@ -61,9 +61,9 @@ globalThis.window.__TAURI__ = {
   },
 };
 
-const { parseSubscriptionEntries } = await import("/lib/subscriptions.js");
+const { parseSubscriptionEntries, loadSubscriptions, setActiveSubscriptionId, saveSubscriptions } = await import("/lib/subscriptions.js");
 const { importAddInput } = await import("/lib/add-modal.js");
-const { getActiveSource } = await import("/lib/singbox.js");
+const { getActiveSource, setActiveKind } = await import("/lib/singbox.js");
 
 test("парсер считает и отбрасывает всё, что ядро не примет", () => {
   const { profiles, skipped } = parseSubscriptionEntries(BODY);
@@ -80,7 +80,8 @@ test("импорт подписки сохраняет её, но не дела�
   assert.equal(res.activate, false);
   assert.equal(localStorage.getItem("ninety.subscriptions.active"), null);
 
-  const subs = JSON.parse(localStorage.getItem("ninety.subscriptions.v1"));
+  assert.equal(localStorage.getItem("ninety.subscriptions.v1"), null);
+  const subs = loadSubscriptions();
   assert.equal(subs.length, 1);
   assert.equal(subs[0].profiles.length, 2);
   assert.equal(subs[0].skipped, 1);
@@ -90,11 +91,11 @@ test("источник подписки отдаёт только пригодн
   localStorage.clear();
   const { profiles } = parseSubscriptionEntries(BODY);
   const broken = { proto: "vless", name: "broken", host: "broken.example", port: 443, security: "reality", pbk: "" };
-  localStorage.setItem("ninety.subscriptions.v1", JSON.stringify([
+  await saveSubscriptions([
     { id: "sub-legacy", url: "https://panel.example/sub", name: "legacy", profiles: [...profiles, broken] },
-  ]));
-  localStorage.setItem("ninety.subscriptions.active", "sub-legacy");
-  localStorage.setItem("ninety.active.kind", "sub");
+  ]);
+  setActiveSubscriptionId("sub-legacy");
+  setActiveKind("sub");
 
   const source = getActiveSource();
   assert.equal(source.kind, "sub");

@@ -38,7 +38,7 @@ test("одиночный профиль: outbound proxy + direct, mixed-inbound"
   const tags = config.outbounds.map((o) => o.tag);
   assert.ok(tags.includes("proxy"));
   assert.ok(tags.includes("direct"));
-  assert.equal(config.inbounds.length, 1);
+  assert.equal(config.inbounds.length, 2);
   assert.equal(config.inbounds[0].type, "mixed");
 });
 
@@ -224,7 +224,7 @@ test("строгая приватность: TUN без direct-исключен�
     config.route.rules.find((rule) => rule.domain_suffix?.includes("blocked.example"))?.action,
     "reject",
   );
-  assert.equal(config.route.rules.some((rule) => rule.ip_is_private), false);
+  assert.equal(config.route.rules.some((rule) => rule.ip_is_private && rule.outbound === "direct"), false);
   assert.equal(config.route.rules.some((rule) => rule.domain_suffix?.includes(".ru")), false);
   assert.equal(config.route.rule_set.some((ruleSet) => /-(?:ru|discord)$/.test(ruleSet.tag)), false);
   // The split Discord process rule is also a direct exception: it must not exist in a strict session,
@@ -458,7 +458,7 @@ test("tun-режим: tun-inbound + probe-in, правило пробы выше
   // The probe-in → proxy rule must sit ABOVE the Ninety.exe bypass rule,
   // otherwise the quality probe goes direct and measures the bare channel instead of the tunnel.
   const rules = config.route.rules;
-  const probeIdx = rules.findIndex((r) => Array.isArray(r.inbound) && r.inbound.includes("probe-in"));
+  const probeIdx = rules.findIndex((r) => r.inbound?.includes("probe-in") && r.outbound === "proxy");
   const bypassIdx = rules.findIndex((r) => Array.isArray(r.process_name) && r.process_name.includes("Ninety.exe"));
   assert.ok(probeIdx >= 0, "нет правила probe-in");
   assert.ok(bypassIdx >= 0, "нет bypass-правила Ninety.exe");
@@ -511,7 +511,7 @@ test("в прокси-режиме про IPv6 никто не спрашива�
     options: DEFAULT_OPTIONS,
     systemIpv6: false,
   });
-  assert.equal(config.inbounds.length, 1);
+  assert.equal(config.inbounds.length, 2);
   assert.equal(config.inbounds[0].type, "mixed");
 });
 
@@ -572,14 +572,24 @@ test("dns parser: IPv4, bracket IPv6, ambiguous IPv6 и DoH", () => {
   assert.throws(() => dnsDirect("https://[broken"), /invalid DoH URL/);
 });
 
-test("proxy-режим: единственный inbound — mixed (без probe-in)", () => {
-  const { config } = buildConfig({
-    source: { kind: "single", profile: vlessNode() },
-    mode: "proxy",
-    options: DEFAULT_OPTIONS,
-  });
-  assert.equal(config.inbounds.length, 1);
-  assert.equal(config.inbounds[0].type, "mixed");
+test("subscription traffic uses a dedicated listener before direct routing exceptions", () => {
+  for (const mode of ["proxy", "systemProxy", "tun"]) {
+    const options = structuredClone(DEFAULT_OPTIONS);
+    options.route.customRules = [{ type: "domain", value: "panel.example", outbound: "direct" }];
+    options.inbound.allowConnectionFromLan = true;
+    const { config } = buildConfig({ profile: vlessNode(), mode, options });
+    const service = config.inbounds.find(i => i.tag === "probe-in");
+    assert.equal(service.listen, "127.0.0.1");
+    if (mode !== "tun") {
+      const mixed = config.inbounds.find(i => i.tag === "mixed-in");
+      assert.notEqual(service.listen_port, mixed.listen_port);
+    }
+    const rules = config.route.rules;
+    const guard = rules.findIndex(r => r.inbound?.includes(service.tag) && r.action === "reject");
+    const route = rules.findIndex(r => r.inbound?.includes(service.tag) && r.outbound === "proxy");
+    const direct = rules.findIndex(r => r.domain_suffix?.includes(".ru") && r.outbound === "direct");
+    assert.ok(guard >= 0 && guard < route && route < direct, mode);
+  }
 });
 
 // The controller is mandatory: without external_controller Rust refuses to start
@@ -1193,7 +1203,7 @@ test("proxy-режим пробу IPv6 не спрашивает и TUN не п�
     options: DEFAULT_OPTIONS,
     systemIpv6: false,
   });
-  assert.equal(config.inbounds.length, 1);
+  assert.equal(config.inbounds.length, 2);
   assert.equal(config.inbounds[0].type, "mixed");
 });
 
@@ -1279,7 +1289,7 @@ test("пароль для сети: соседи на отдельном пор�
   const options = structuredClone(DEFAULT_OPTIONS);
   Object.assign(options.inbound, { allowConnectionFromLan: true, lanAuth: true, lanPort: 7895 });
   const { config } = buildConfig({ source: { kind: "single", profile: vlessNode() }, mode: "systemProxy", options });
-  assert.deepEqual(config.inbounds, [
+  assert.deepEqual(config.inbounds.slice(0, 2), [
     { type: "mixed", tag: "mixed-in", listen: "127.0.0.1", listen_port: 7890 },
     { type: "mixed", tag: "mixed-lan", listen: "0.0.0.0", listen_port: 7895 },
   ]);

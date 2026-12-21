@@ -18,16 +18,28 @@
 нельзя оставлять без внимания: изменения advisory database должны приводить к
 отдельному исправлению или явно оформленному исключению в policy.
 
-## Права и публикация
+## Release permissions and signing
 
-`Checks`, `Security` и проверочная часть `Build Ninety` имеют глобальное
-`contents: read`; их checkout использует `persist-credentials: false`.
-`build-windows` также только собирает и отдаёт артефакты. В workflow `Build
-Ninety` единственный job с `contents: write` — `release-on-tag`, который
-запускается только после успешного `build-windows` на semver-теге и занимается
-зеркалами, GitHub Release и проверкой OTA. Отдельные служебные workflow проекта
-(`dpi-channel`, `engine-watch`, `launch-polish`) сохраняют свои узкие write-права
-для публикации канала, создания PR или обновления issue/release.
+`Checks`, `Security` and the Windows build use `contents: read`.
+A manual `Build Ninety` run builds and tests unsigned packages. Signing and
+publication require a protected `vX.Y.Z` tag pushed on a commit in `main`'s
+history. The `Protect Ninety release tags` ruleset reserves tag creation,
+updates and deletion for repository administrators.
+
+`build-windows` smoke-tests the application and records SHA-256 hashes for
+the installer and Portable ZIP. The separate `sign-windows` job runs in
+`release-signing` and checks both hashes before using the OTA key. It checks
+out only the npm manifest, lockfile and Node version from `main`, installs
+the CLI with lifecycle scripts disabled and uploads only the signatures.
+`release-on-tag` verifies the signed metadata and has `contents: write` to
+publish the release. DPI signing and GitLab rollback require protected `main`.
+
+The `release-signing` environment accepts only `v*` tags. Store
+`TAURI_SIGNING_PRIVATE_KEY` exclusively in that environment. A repository
+secret of the same name remains available to other workflows. To migrate,
+the owner must provision the original key in the environment, verify that
+it matches the public key in installed clients, then remove the repository
+copy. Replacing the signing key without a client migration breaks updates.
 
 SBOM CycloneDX генерируется на build-run и прикладывается к релизу как
 `sbom-ninety.cdx.json`. Coverage-gate для выбранного security-critical модуля

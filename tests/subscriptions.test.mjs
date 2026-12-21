@@ -145,6 +145,26 @@ test("mergeSubscriptionRefresh не ломает legacy-подписку с upda
   assert.equal(merged.serverUpdateIntervalHours, 6);
 });
 
+test("strict selection survives a rename and rejects replacement of the only server", async () => {
+  const { selectStrictPrivacyNode, subscriptionSource } = await import("/lib/singbox.js");
+  const { pinVerifiedSubscriptionNode } = await import("/lib/proxy-selection.js");
+  globalThis.localStorage = makeStorage();
+  const node = (ip, name) => parseLink(`trojan://demo@${ip}:443#${name}`);
+  let sub = { id: "pinned", profiles: assignStableNodeIds([node("192.0.2.1", "A")], [], "pinned") };
+  const select = () => {
+    const source = subscriptionSource(sub);
+    return selectStrictPrivacyNode(source.nodes, getRememberedProxySelection(source, { strict: true }));
+  };
+  rememberProxySelection(subscriptionSource(sub), "proxy");
+  const verified = select();
+  assert.ok(pinVerifiedSubscriptionNode(subscriptionSource(sub), verified.tag));
+  sub = mergeSubscriptionRefresh(sub, {}, [node("192.0.2.1", "Renamed")]);
+  assert.equal(select().tag, verified.tag);
+  sub = mergeSubscriptionRefresh(sub, {}, [node("192.0.2.2", "Renamed")]);
+  assert.throws(select, error => error.code === "STRICT_PRIVACY_NODE_UNAVAILABLE");
+  assert.equal(getRememberedProxySelection(subscriptionSource(sub)), "proxy");
+});
+
 test("stableId переживает смену имени в raw-ссылке подписки", () => {
   const previous = assignStableNodeIds([
     parseLink("vless://uuid@example.com:443?security=tls#Москва"),

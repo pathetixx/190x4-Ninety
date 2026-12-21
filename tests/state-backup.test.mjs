@@ -18,6 +18,8 @@ const sessionStorage = makeStorage();
 let savedSnapshot = null;
 let saveError = null;
 let saveCalls = 0;
+let stored;
+let failReplace = false;
 
 globalThis.localStorage = localStorage;
 globalThis.sessionStorage = sessionStorage;
@@ -25,6 +27,13 @@ globalThis.window = {
   __TAURI__: {
     core: {
       invoke: async (cmd, args) => {
+        if (cmd === "profile_store_load") return { store: null, exists: false, revision: 0 };
+        if (cmd === "profile_store_clear") { stored = null; return; }
+        if (cmd === "profile_store_replace") {
+          if (failReplace) throw new Error("revision conflict");
+          stored = args.store;
+          return { revision: args.expectedRevision + 1 };
+        }
         if (cmd === "state_backup_save") {
           if (saveError) throw saveError;
           saveCalls++;
@@ -45,6 +54,7 @@ const {
   unwrapSnapshotEnvelope,
   validateSnapshot,
 } = await import("/lib/state-backup.js");
+const { clearProfileStore, initializeProfileStore, profileStoreIsDegraded } = await import("/lib/profile-store.js");
 
 test("обычный backup остаётся best-effort, а OTA backup пробрасывает ошибку записи", async () => {
   localStorage.clear();
@@ -89,7 +99,8 @@ test("OTA-снимок возвращает активный профиль и r
 
   localStorage.clear();
   assert.equal(await restoreIfEmpty(), true);
-  assert.equal(localStorage.getItem("ninety.profiles.active"), "p-last");
+  assert.equal(stored.active.profileId, "p-last");
+  assert.equal(localStorage.getItem("ninety.profiles.active"), null);
   assert.equal(localStorage.getItem("ninety.update.resume"), JSON.stringify({ vpn: true, dpi: false }));
 });
 
@@ -110,12 +121,62 @@ test("дисковый снимок сохраняет активный исто
   assert.equal(snapshot["ninety.active.kind"], "sub");
   assert.equal(JSON.parse(snapshot["ninety.proxy.selection.v1"])["sub:sub-last"], "node-last");
   assert.equal(snapshot["ninety.dpi.enabled"], "true");
+  await clearProfileStore();
 
   localStorage.clear();
   assert.equal(await restoreIfEmpty(), true);
-  assert.equal(localStorage.getItem("ninety.subscriptions.active"), "sub-last");
-  assert.equal(JSON.parse(localStorage.getItem("ninety.proxy.selection.v1"))["sub:sub-last"], "node-last");
+  assert.equal(stored.active.subscriptionId, "sub-last");
+  assert.equal(stored.proxySelection["sub:sub-last"], "node-last");
+  assert.equal(localStorage.getItem("ninety.subscriptions.active"), null);
+  assert.equal(localStorage.getItem("ninety.proxy.selection.v1"), null);
   assert.equal(localStorage.getItem("ninety.dpi.enabled"), "true");
+});
+
+test("profile-only recovery preserves strict settings and ignores stale session markers", async () => {
+  localStorage.clear();
+  sessionStorage.clear();
+  await initializeProfileStore();
+  await clearProfileStore();
+  const live = JSON.stringify({ privacy: { strictTunnel: true }, general: { killSwitch: true } });
+  localStorage.setItem("ninety.options.v1", live);
+  savedSnapshot = JSON.stringify({
+    "ninety.options.v1": "{}",
+    "ninety.update.resume": JSON.stringify({ vpn: true }),
+    "ninety.profiles.v1": JSON.stringify([{ id: "p1" }]),
+    "ninety.subscriptions.v1": "[]",
+  });
+  assert.equal(await restoreIfEmpty(), true);
+  assert.equal(stored.profiles[0].id, "p1");
+  assert.equal(localStorage.getItem("ninety.options.v1"), live);
+  assert.equal(localStorage.getItem("ninety.update.resume"), null);
+});
+
+test("a revision conflict keeps credentials out of WebView and preserves the backup for retry", async () => {
+  localStorage.clear();
+  sessionStorage.clear();
+  await clearProfileStore();
+  failReplace = true;
+  const before = saveCalls;
+  savedSnapshot = JSON.stringify({
+    "ninety.options.v1": "{}",
+    "ninety.profiles.v1": JSON.stringify([{ id: "p1" }]),
+    "ninety.profiles.active": "p1",
+    "ninety.subscriptions.v1": JSON.stringify([{ id: "s1" }]),
+    "ninety.proxy.selection.v1": "{}",
+    "ninety.update.resume": JSON.stringify({ vpn: true }),
+  });
+  assert.equal(await restoreIfEmpty(), true);
+  assert.equal(profileStoreIsDegraded(), true);
+  assert.equal(localStorage.length, 1);
+  assert.equal(localStorage.getItem("ninety.options.v1"), "{}");
+  await backupNow();
+  assert.equal(saveCalls, before);
+  assert.equal(sessionStorage.getItem("ninety.restore.attempted"), null);
+  assert.equal(await restoreIfEmpty(), false);
+  failReplace = false;
+  await clearProfileStore();
+  assert.equal(await restoreIfEmpty(), true);
+  assert.equal(stored.subscriptions[0].id, "s1");
 });
 
 test("backup envelope принимает только object в поле keys", () => {
