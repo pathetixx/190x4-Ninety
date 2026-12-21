@@ -1,20 +1,20 @@
-# Ротация ключа DPI-канала
+# Rotate the DPI channel signing key
 
-DPI-канал подписывается отдельным minisign-ключом (`CHANNEL_DEDICATED_PUBKEY_B64`
-в `dpi.rs`, секрет `DPI_CHANNEL_SIGNING_PRIVATE_KEY`). Прошлая ротация с OTA-ключа
-завершена: клиент доверяет только dedicated key. Канал zapret2 (`dpi-channel-v2`)
-с первого выпуска подписан только им. Канал zapret1 (`dpi-channel`) больше не
-обновляется и остаётся опубликованным для прежних версий Ninety.
+The `dpi-signing` environment holds `DPI_SIGNING_PRIVATE_KEY` and
+`DPI_SIGNING_PRIVATE_KEY_PASSWORD`. The client verifies the `dpi-channel-v2`
+bundle with `CHANNEL_DEDICATED_PUBKEY_B64` in `dpi.rs`. The original
+`dpi-channel` release stays frozen for older clients. Keep the OTA signing
+key separate throughout the rotation.
 
-Порядок следующей ротации:
-
-1. Выпустить версию приложения с dual trust: новый ключ в
-   `CHANNEL_DEDICATED_PUBKEY_B64`, текущий — в `CHANNEL_LEGACY_PUBKEY_B64`.
-2. Убедиться, что эту версию установила достаточная доля пользователей.
-3. Заменить секрет подписи и вручную запустить `DPI channel v2 (Flowseal zapret2 sync)`
-   с проверенным upstream tag и reviewed SHA-256 архива.
-4. Убедиться, что опубликованный bundle подписан новым ключом.
-5. В следующем отдельном релизе приложения удалить `CHANNEL_LEGACY_PUBKEY_B64` из `dpi.rs`.
-
-До шага 3 нельзя публиковать канал новым ключом: клиенты предыдущих версий
-проверяют его текущим.
+1. Ship a client that trusts both DPI keys. Set `CHANNEL_DEDICATED_PUBKEY_B64`
+   to the new public key and `CHANNEL_LEGACY_PUBKEY_B64` to the current one.
+   Review the rotation guard in `scripts/check-dpi-key-rotation.mjs` before
+   this change. Its legacy check covers the original migration from OTA.
+2. Wait until enough users have upgraded. Older clients still need signatures
+   from the current key.
+3. Replace the DPI key and password together in `dpi-signing`. Run
+   `DPI channel v2 (Flowseal zapret2 sync)` from protected `main` with a
+   reviewed upstream tag and archive SHA-256. An unchanged, complete bundle
+   can skip signing. Confirm the signing job ran before declaring success.
+4. Verify the published bundle against the new public key.
+5. Remove `CHANNEL_LEGACY_PUBKEY_B64` in a later client release.

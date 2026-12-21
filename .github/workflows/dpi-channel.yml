@@ -5,7 +5,7 @@ name: DPI channel v2 (Flowseal zapret2 sync)
 # still pin an exact tag/checksum or use the reviewed SourceForge fallback.
 # gen_strategies.py fail-closed validates the elevated winws2 argument allowlist,
 # then the job collects strategies.json, youtube-ws.json, blobs.json, lists and
-# bounded .bin payloads, signs the bundle and publishes it to the `dpi-channel-v2`
+# bounded .bin payloads. Separate jobs sign and publish changes to the `dpi-channel-v2`
 # prerelease. Only Flowseal 2.x (zapret2) releases feed it. The zapret1
 # `dpi-channel` release stays published, frozen, for earlier Ninety versions. Ninety pulls
 # this bundle on the fly, verifies the signature and applies it — WITHOUT an app
@@ -53,7 +53,7 @@ on:
         type: string
 
 permissions:
-  contents: write
+  contents: read
 
 concurrency:
   group: dpi-channel-v2
@@ -63,6 +63,15 @@ jobs:
   sync:
     if: github.ref == 'refs/heads/main' && github.ref_protected
     runs-on: ubuntu-latest
+    outputs:
+      changed: ${{ steps.chk.outputs.changed }}
+      bundle_sha: ${{ steps.pack.outputs.sha }}
+      tag: ${{ steps.fl.outputs.tag }}
+      source: ${{ steps.fl.outputs.source }}
+      commit: ${{ steps.fl.outputs.sha }}
+      archive_sha: ${{ steps.fl.outputs.expected }}
+      service_mode: ${{ steps.fl.outputs.service_mode }}
+      service_sha: ${{ steps.fl.outputs.service_sha }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -466,7 +475,8 @@ jobs:
           echo "sha=$sha" >> "$GITHUB_OUTPUT"
           echo "bundle sha256=$sha"
 
-      - name: Install signature verifier
+      - &install-minisign
+        name: Install signature verifier
         run: |
           set -euo pipefail
           if ! command -v minisign >/dev/null 2>&1; then
@@ -540,33 +550,126 @@ jobs:
             echo "channel is new, incomplete or inconsistent — publishing all assets"
           fi
 
-      - name: Install locked signer
+      - name: Upload the validated bundle
         if: steps.chk.outputs.changed == 'true'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: dpi-bundle
+          path: dpi-channel.zip
+          if-no-files-found: error
+          retention-days: 1
+
+  sign-dpi:
+    if: github.ref == 'refs/heads/main' && github.ref_protected && needs.sync.outputs.changed == 'true'
+    needs: sync
+    environment:
+      name: dpi-signing
+      deployment: false
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - name: Check out the signer lockfile and public key
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /package.json
+            /package-lock.json
+            /.nvmrc
+            /src-tauri/src/dpi.rs
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .nvmrc
+          package-manager-cache: false
+
+      - *install-minisign
+      - name: Install locked signer
         run: npm ci --ignore-scripts --no-audit --no-fund
 
-      - name: Sign the bundle (dedicated DPI key)
-        if: steps.chk.outputs.changed == 'true'
-        env:
-          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.DPI_CHANNEL_SIGNING_PRIVATE_KEY }}
-          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.DPI_CHANNEL_SIGNING_PRIVATE_KEY_PASSWORD }}
-        run: |
-          # → dpi-channel.zip.sig (base64 minisign signature; Rust decodes and verifies it)
-          node_modules/.bin/tauri signer sign dpi-channel.zip
-          test -f dpi-channel.zip.sig
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: dpi-bundle
+          path: channel
 
-      - name: Publish to the dpi-channel-v2 release
-        if: steps.chk.outputs.changed == 'true'
+      - &check-bundle
+        name: Match the validated bundle
         env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          UPSTREAM_TAG: ${{ steps.fl.outputs.tag }}
-          UPSTREAM_SOURCE: ${{ steps.fl.outputs.source }}
-          UPSTREAM_COMMIT: ${{ steps.fl.outputs.sha }}
-          UPSTREAM_SHA256: ${{ steps.fl.outputs.expected }}
-          SERVICE_MODE: ${{ steps.fl.outputs.service_mode }}
-          SERVICE_SHA256: ${{ steps.fl.outputs.service_sha }}
-          BUNDLE_SHA256: ${{ steps.pack.outputs.sha }}
+          BUNDLE_SHA256: ${{ needs.sync.outputs.bundle_sha }}
         run: |
           set -euo pipefail
+          [[ "$(sha256sum channel/dpi-channel.zip | cut -d' ' -f1)" == "$BUNDLE_SHA256" ]]
+
+      - name: Sign the bundle (dedicated DPI key)
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.DPI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.DPI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        run: |
+          set +x
+          set -euo pipefail
+          : "${TAURI_SIGNING_PRIVATE_KEY:?Missing DPI signing key}"
+          : "${TAURI_SIGNING_PRIVATE_KEY_PASSWORD:?Missing DPI signing password}"
+          node_modules/.bin/tauri signer sign channel/dpi-channel.zip >/dev/null 2>&1
+          test -s channel/dpi-channel.zip.sig
+
+      - name: Verify the new signature against the dedicated public key
+        run: |
+          set -euo pipefail
+          /usr/bin/python3 -I - <<'PY'
+          import base64, re
+          from pathlib import Path
+          source = Path("src-tauri/src/dpi.rs").read_text(encoding="utf-8")
+          match = re.search(r'const CHANNEL_DEDICATED_PUBKEY_B64: &str = "([^"]+)";', source)
+          if not match:
+              raise SystemExit("Missing dedicated DPI public key")
+          Path("dpi.pub").write_bytes(base64.b64decode(match[1], validate=True))
+          PY
+          base64 --decode channel/dpi-channel.zip.sig > dpi.minisig
+          minisign -Vm channel/dpi-channel.zip -x dpi.minisig -p dpi.pub >/dev/null 2>&1
+
+      - name: Upload the signed channel
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: dpi-signed-channel
+          path: |
+            channel/dpi-channel.zip
+            channel/dpi-channel.zip.sig
+          if-no-files-found: error
+          retention-days: 1
+
+  publish-dpi:
+    if: github.ref == 'refs/heads/main' && github.ref_protected && needs.sync.outputs.changed == 'true'
+    needs: [sync, sign-dpi]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: dpi-signed-channel
+          path: channel
+
+      - *check-bundle
+      - name: Publish to the dpi-channel-v2 release
+        working-directory: channel
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+          UPSTREAM_TAG: ${{ needs.sync.outputs.tag }}
+          UPSTREAM_SOURCE: ${{ needs.sync.outputs.source }}
+          UPSTREAM_COMMIT: ${{ needs.sync.outputs.commit }}
+          UPSTREAM_SHA256: ${{ needs.sync.outputs.archive_sha }}
+          SERVICE_MODE: ${{ needs.sync.outputs.service_mode }}
+          SERVICE_SHA256: ${{ needs.sync.outputs.service_sha }}
+          BUNDLE_SHA256: ${{ needs.sync.outputs.bundle_sha }}
+        run: |
+          set -euo pipefail
+          test -s dpi-channel.zip.sig
+          [[ "$UPSTREAM_TAG" =~ ^[A-Za-z0-9._-]+$ ]]
           notes="flowseal=$UPSTREAM_TAG source=$UPSTREAM_SOURCE upstream_commit=${UPSTREAM_COMMIT:-none} upstream_sha256=$UPSTREAM_SHA256 service_mode=$SERVICE_MODE service_upstream_sha256=${SERVICE_SHA256:-release-commit} sha256=$BUNDLE_SHA256"
           if gh release view dpi-channel-v2 >/dev/null 2>&1; then
             gh release edit dpi-channel-v2 --prerelease --notes "$notes"
@@ -576,6 +679,6 @@ jobs:
           # version.txt as a separate asset: dpi_check_update reads it directly
           # (cheap, no full bundle download) and compares with the local version.
           # Check source = install source (this same channel) → no "broken loop".
-          cp bundle/version.txt version.txt
+          printf '%s\n' "$UPSTREAM_TAG" > version.txt
           gh release upload dpi-channel-v2 dpi-channel.zip dpi-channel.zip.sig version.txt --clobber
           echo "channel published: flowseal=$UPSTREAM_TAG"
