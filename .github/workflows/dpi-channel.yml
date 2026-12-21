@@ -61,9 +61,12 @@ concurrency:
 
 jobs:
   sync:
+    if: github.ref == 'refs/heads/main' && github.ref_protected
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Resolve immutable Flowseal source
         id: fl
@@ -544,11 +547,11 @@ jobs:
       - name: Sign the bundle (dedicated DPI key)
         if: steps.chk.outputs.changed == 'true'
         env:
-          DPI_CHANNEL_SIGNING_PRIVATE_KEY: ${{ secrets.DPI_CHANNEL_SIGNING_PRIVATE_KEY }}
-          DPI_CHANNEL_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.DPI_CHANNEL_SIGNING_PRIVATE_KEY_PASSWORD }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.DPI_CHANNEL_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.DPI_CHANNEL_SIGNING_PRIVATE_KEY_PASSWORD }}
         run: |
           # → dpi-channel.zip.sig (base64 minisign signature; Rust decodes and verifies it)
-          npx --no-install tauri signer sign --private-key "$DPI_CHANNEL_SIGNING_PRIVATE_KEY" --password "$DPI_CHANNEL_SIGNING_PRIVATE_KEY_PASSWORD" dpi-channel.zip
+          node_modules/.bin/tauri signer sign dpi-channel.zip
           test -f dpi-channel.zip.sig
 
       - name: Publish to the dpi-channel-v2 release

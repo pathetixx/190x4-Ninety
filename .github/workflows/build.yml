@@ -195,6 +195,9 @@ jobs:
 
   build-windows:
     needs: build-cores
+    outputs:
+      setup_hash: ${{ steps.qualified.outputs.setup_hash }}
+      portable_hash: ${{ steps.qualified.outputs.portable_hash }}
     runs-on: windows-latest
     timeout-minutes: 60
     steps:
@@ -202,6 +205,17 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          fetch-depth: 0
+
+      - name: Check release provenance
+        if: github.event_name == 'push'
+        shell: bash
+        env:
+          PROTECTED: ${{ github.ref_protected }}
+        run: |
+          set -euo pipefail
+          [[ "$PROTECTED" == true && "$GITHUB_REF_NAME" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          git merge-base --is-ancestor HEAD origin/main
 
       - name: Setup Node
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
@@ -358,6 +372,7 @@ jobs:
           node scripts/gen-build-info.mjs --commit $sha --date $date
 
       - name: Configure Authenticode (optional)
+        if: github.event_name == 'push' && github.ref_protected && startsWith(github.ref, 'refs/tags/v')
         shell: pwsh
         env:
           WINDOWS_SIGNING_CERTIFICATE_BASE64: ${{ secrets.WINDOWS_SIGNING_CERTIFICATE_BASE64 }}
@@ -407,37 +422,179 @@ jobs:
             throw "Pre-init language selector was not generated"
           }
 
-      - name: Build Tauri
-        run: npm run tauri build
-        env:
-          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
-          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ""
+      - name: Build Tauri without updater keys
+        run: npm run tauri -- build --config src-tauri/tauri.unsigned.conf.json
 
       - name: Package Windows x64 Portable
         shell: pwsh
         run: ./scripts/package-portable.ps1
 
-      # Portable updates from within the app: the ZIP goes through the updater plugin with the
-      # windows-x86_64-portable target and is verified with the same signature as the installer.
-      - name: Sign Windows x64 Portable for the updater
+      - name: Qualify Windows artifacts and smoke-test app
+        shell: pwsh
+        run: ./scripts/release-smoke.ps1 -Unsigned
+
+      - name: Record qualified artifacts
+        id: qualified
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd src-tauri/target/release
+          echo "setup_hash=$(sha256sum bundle/nsis/*-setup.exe | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+          echo "portable_hash=$(sha256sum portable/*_windows-x64-portable.zip | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+
+      - name: Generate release SBOM
+        uses: anchore/sbom-action@dfcb83b97731532d72be422cbc51ee64adb6fd56 # v0.24.4
+        with:
+          path: .
+          format: cyclonedx-json
+          output-file: sbom-ninety.cdx.json
+          upload-artifact: false
+          upload-release-assets: false
+
+      - name: Upload artifacts
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ninety-windows
+          path: |
+            src-tauri/target/release/bundle/msi/*.msi
+            src-tauri/target/release/bundle/nsis/*.exe
+            src-tauri/target/release/portable/*_windows-x64-portable.zip
+            sbom-ninety.cdx.json
+          if-no-files-found: error
+          retention-days: 14
+
+  sign-windows:
+    if: github.event_name == 'push' && github.ref_protected && startsWith(github.ref, 'refs/tags/v')
+    needs: build-windows
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment: release-signing
+    permissions:
+      contents: read
+    steps:
+      - name: Check out only the trusted signer lockfile and Node version
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: main
+          persist-credentials: false
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /package.json
+            /package-lock.json
+            /.nvmrc
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .nvmrc
+          package-manager-cache: false
+
+      - name: Install locked signer without lifecycle scripts
+        run: npm ci --ignore-scripts --no-audit --no-fund
+
+      - name: Download qualified artifacts
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: ninety-windows
+          path: artifacts/windows
+
+      - name: Match both files to the smoke-tested build
+        shell: bash
+        env:
+          SETUP_HASH: ${{ needs.build-windows.outputs.setup_hash }}
+          PORTABLE_HASH: ${{ needs.build-windows.outputs.portable_hash }}
+        run: |
+          set -euo pipefail
+          mkdir signatures
+          cd artifacts/windows/src-tauri/target/release
+          shopt -s nullglob
+          setup=(bundle/nsis/*-setup.exe)
+          portable=(portable/*_windows-x64-portable.zip)
+          [[ ${#setup[@]} == 1 && ${#portable[@]} == 1 ]]
+          [[ "$(sha256sum "${setup[0]}" | cut -d' ' -f1)" == "$SETUP_HASH" ]]
+          [[ "$(sha256sum "${portable[0]}" | cut -d' ' -f1)" == "$PORTABLE_HASH" ]]
+          cp -- "${setup[0]}" "${portable[0]}" "$GITHUB_WORKSPACE/signatures/"
+
+      - name: Sign the verified NSIS and Portable files
         shell: bash
         env:
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
         run: |
           set -euo pipefail
-          zip="$(ls src-tauri/target/release/portable/*_windows-x64-portable.zip)"
-          npm run tauri -- signer sign --password "" "$zip"
-          test -s "$zip.sig"
+          for file in signatures/*-setup.exe signatures/*_windows-x64-portable.zip; do
+            node_modules/.bin/tauri signer sign --password "" "$file"
+            test -s "$file.sig"
+          done
+
+      - name: Upload only updater signatures
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ninety-updater-signatures
+          path: signatures/*.sig
+          if-no-files-found: error
+          retention-days: 14
+
+  release-on-tag:
+    if: github.event_name == 'push' && github.ref_protected && startsWith(github.ref, 'refs/tags/v')
+    needs: sign-windows
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout release scripts
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Setup Node
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .nvmrc
+
+      - name: Download Windows artifacts
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: ninety-windows
+          path: artifacts/windows
+
+      - name: Download updater signatures
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: ninety-updater-signatures
+          path: artifacts/signatures
+
+      - name: Restore release layout
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p src-tauri/target/release/bundle/nsis
+          mkdir -p src-tauri/target/release/bundle/msi
+          mkdir -p src-tauri/target/release/portable
+          find_one() {
+            local pattern="$1"
+            find artifacts/windows -type f -name "$pattern" -print -quit
+          }
+          nsis="$(find_one '*-setup.exe')"
+          sig="$(find artifacts/signatures -type f -name '*-setup.exe.sig' -print -quit)"
+          msi="$(find_one '*.msi')"
+          portable="$(find_one '*_windows-x64-portable.zip')"
+          portable_sig="$(find artifacts/signatures -type f -name '*_windows-x64-portable.zip.sig' -print -quit)"
+          [[ -n "$nsis" && -n "$sig" && -n "$msi" && -n "$portable" && -n "$portable_sig" ]]
+          cp "$nsis" src-tauri/target/release/bundle/nsis/
+          cp "$sig" src-tauri/target/release/bundle/nsis/
+          cp "$msi" src-tauri/target/release/bundle/msi/
+          cp "$portable" src-tauri/target/release/portable/
+          cp "$portable_sig" src-tauri/target/release/portable/
+          cp "$(find_one 'sbom-ninety.cdx.json')" sbom-ninety.cdx.json
 
       - name: Generate latest.json (only on tag)
-        if: startsWith(github.ref, 'refs/tags/')
         shell: pwsh
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           $cfg = Get-Content src-tauri/tauri.conf.json | ConvertFrom-Json
           $version = $cfg.version
-          $tag = "${{ github.ref_name }}"
+          $tag = $env:GITHUB_REF_NAME
           $nsis = Get-ChildItem src-tauri/target/release/bundle/nsis/*-setup.exe | Select-Object -First 1
           if (-not $nsis) { Write-Error "NSIS setup not found"; exit 1 }
           $sigPath = "$($nsis.FullName).sig"
@@ -509,35 +666,11 @@ jobs:
           Write-Host "=== latest.json ==="
           Get-Content latest.json
 
-      - name: Qualify Windows artifacts and smoke-test app
+      - name: Verify signed release metadata
         shell: pwsh
-        run: ./scripts/release-smoke.ps1
-
-      - name: Generate release SBOM
-        uses: anchore/sbom-action@dfcb83b97731532d72be422cbc51ee64adb6fd56 # v0.24.4
-        with:
-          path: .
-          format: cyclonedx-json
-          output-file: sbom-ninety.cdx.json
-          upload-artifact: false
-          upload-release-assets: false
-
-      - name: Upload artifacts
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: ninety-windows
-          path: |
-            src-tauri/target/release/bundle/msi/*.msi
-            src-tauri/target/release/bundle/nsis/*.exe
-            src-tauri/target/release/bundle/nsis/*.sig
-            src-tauri/target/release/portable/*_windows-x64-portable.zip
-            src-tauri/target/release/portable/*_windows-x64-portable.zip.sig
-            sbom-ninety.cdx.json
-          if-no-files-found: error
-          retention-days: 14
+        run: ./scripts/release-smoke.ps1 -MetadataOnly
 
       - name: Upload release metadata
-        if: startsWith(github.ref, 'refs/tags/')
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: ninety-release-metadata
@@ -547,66 +680,9 @@ jobs:
           if-no-files-found: error
           retention-days: 14
 
-  release-on-tag:
-    if: startsWith(github.ref, 'refs/tags/')
-    needs: build-windows
-    runs-on: ubuntu-latest
-    timeout-minutes: 20
-    permissions:
-      contents: write
-    steps:
-      - name: Checkout release scripts
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-
-      - name: Setup Node
-        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        with:
-          node-version-file: .nvmrc
-
-      - name: Download Windows artifacts
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: ninety-windows
-          path: artifacts/windows
-
-      - name: Download release metadata
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: ninety-release-metadata
-          path: artifacts/metadata
-
-      - name: Restore release layout
-        shell: bash
-        run: |
-          set -euo pipefail
-          mkdir -p src-tauri/target/release/bundle/nsis
-          mkdir -p src-tauri/target/release/bundle/msi
-          mkdir -p src-tauri/target/release/portable
-          find_one() {
-            local pattern="$1"
-            find artifacts/windows -type f -name "$pattern" -print -quit
-          }
-          nsis="$(find_one '*-setup.exe')"
-          sig="$(find_one '*-setup.exe.sig')"
-          msi="$(find_one '*.msi')"
-          portable="$(find_one '*_windows-x64-portable.zip')"
-          portable_sig="$(find_one '*_windows-x64-portable.zip.sig')"
-          [[ -n "$nsis" && -n "$sig" && -n "$msi" && -n "$portable" && -n "$portable_sig" ]]
-          cp "$nsis" src-tauri/target/release/bundle/nsis/
-          cp "$sig" src-tauri/target/release/bundle/nsis/
-          cp "$msi" src-tauri/target/release/bundle/msi/
-          cp "$portable" src-tauri/target/release/portable/
-          cp "$portable_sig" src-tauri/target/release/portable/
-          cp artifacts/metadata/latest.json latest.json
-          cp artifacts/metadata/release-notes.md release-notes.md
-          cp "$(find_one 'sbom-ninety.cdx.json')" sbom-ninety.cdx.json
-
       # RU-reachable OTA fallback and release publication run only after the
       # read-only build/test job has completed successfully.
       - name: Mirror update to Cloudflare R2 (RU fallback)
-        if: startsWith(github.ref, 'refs/tags/')
         shell: bash
         env:
           AWS_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
@@ -625,7 +701,6 @@ jobs:
       # stays for legacy builds ≤0.1.75 (they ship the [r2, github] order —
       # dropping R2 updates would strand their updater).
       - name: Mirror update to GitLab (RU source)
-        if: startsWith(github.ref, 'refs/tags/')
         shell: bash
         env:
           GITLAB_TOKEN: ${{ secrets.GITLAB_TOKEN }}
@@ -636,7 +711,6 @@ jobs:
       # the verified promotion of the main GitLab stable/latest.json. If any
       # previous step failed, the draft stays a draft, and the previous GitHub Latest stays alive.
       - name: Release on tag
-        if: startsWith(github.ref, 'refs/tags/')
         uses: softprops/action-gh-release@76df9a0d4636bcedaa4271df5a97749b18adabf5 # v3.0.6
         with:
           name: Ninety ${{ github.ref_name }}
@@ -659,7 +733,6 @@ jobs:
           make_latest: "true"
 
       - name: Verify published GitHub and GitLab OTA
-        if: startsWith(github.ref, 'refs/tags/')
         shell: bash
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
