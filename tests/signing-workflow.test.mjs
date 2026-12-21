@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
 import { load } from "../src/vendor/js-yaml.mjs";
 
 const jobs = name => load(readFileSync(`.github/workflows/${name}.yml`, "utf8")).jobs;
@@ -31,6 +31,8 @@ test("only a separate tag job signs the two qualified hashes", () => {
   assert.equal(sign.steps.find(s => s.uses?.startsWith("actions/checkout@")).with.ref, "main");
   const consumers = sign.steps.filter(s => JSON.stringify(s).includes("secrets."));
   assert.equal(consumers.length, 1);
+  assert.equal(consumers[0].env.TAURI_SIGNING_PRIVATE_KEY, "${{ secrets.OTA_SIGNING_PRIVATE_KEY }}");
+  assert.match(consumers[0].run, /TAURI_SIGNING_PRIVATE_KEY:\?/);
   assert.match(consumers[0].run, /signer sign/);
   assert.doesNotMatch(consumers[0].run, /--private-key|npm run|npx/);
   const before = sign.steps.slice(0, sign.steps.indexOf(consumers[0])).map(s => s.run).join("\n");
@@ -39,6 +41,16 @@ test("only a separate tag job signs the two qualified hashes", () => {
   assert.match(before, /sha256sum.*PORTABLE_HASH/);
   assert.equal(build["release-on-tag"].needs, "sign-windows");
   assert.equal(build["release-on-tag"].if, tagPush);
+});
+
+test("only the Windows signer references the OTA secret and no workflow uses the old secret", () => {
+  const references = [];
+  for (const file of readdirSync(".github/workflows").filter(name => /\.ya?ml$/.test(name))) {
+    const yaml = readFileSync(`.github/workflows/${file}`, "utf8");
+    const secret = /\bsecrets\s*(?:\.\s*|\[\s*['"])((?:OTA|TAURI)_SIGNING_PRIVATE_KEY)\b/gi;
+    for (const match of yaml.matchAll(secret)) references.push([file, match[1]]);
+  }
+  assert.deepEqual(references, [["build.yml", "OTA_SIGNING_PRIVATE_KEY"]]);
 });
 
 test("manual DPI signing and OTA rollback are limited to protected main", () => {

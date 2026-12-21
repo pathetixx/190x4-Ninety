@@ -34,12 +34,16 @@ the CLI with lifecycle scripts disabled and uploads only the signatures.
 `release-on-tag` verifies the signed metadata and has `contents: write` to
 publish the release. DPI signing and GitLab rollback require protected `main`.
 
-The `release-signing` environment accepts only `v*` tags. Store
-`TAURI_SIGNING_PRIVATE_KEY` exclusively in that environment. A repository
-secret of the same name remains available to other workflows. To migrate,
-the owner must provision the original key in the environment, verify that
-it matches the public key in installed clients, then remove the repository
-copy. Replacing the signing key without a client migration breaks updates.
+The `release-signing` environment accepts only `v*` tags. Keep
+`OTA_SIGNING_PRIVATE_KEY` exclusively in this environment. Only the signing
+step maps it to Tauri's `TAURI_SIGNING_PRIVATE_KEY` process variable.
+Never define either name as a repository or organization secret. GitHub
+can fall back to a broader scope when an environment secret is missing.
+
+When moving the key, sign a disposable file using the destination secret
+and verify it against the updater public key from the latest released client.
+Confirm that changing the file invalidates its signature before removing
+the source secret. Changing the signing key requires a client migration.
 
 SBOM CycloneDX генерируется на build-run и прикладывается к релизу как
 `sbom-ninety.cdx.json`. Coverage-gate для выбранного security-critical модуля
