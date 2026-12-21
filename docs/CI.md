@@ -31,14 +31,30 @@ the installer and Portable ZIP. The separate `sign-windows` job runs in
 `release-signing` and checks both hashes before using the OTA key. It checks
 out only the npm manifest, lockfile and Node version from `main`, installs
 the CLI with lifecycle scripts disabled and uploads only the signatures.
-`release-on-tag` verifies the signed metadata and has `contents: write` to
-publish the release. DPI signing and GitLab rollback require protected `main`.
 
-The `release-signing` environment accepts only `v*` tags. Keep
-`OTA_SIGNING_PRIVATE_KEY` exclusively in this environment. Only the signing
-step maps it to Tauri's `TAURI_SIGNING_PRIVATE_KEY` process variable.
-Never define either name as a repository or organization secret. GitHub
-can fall back to a broader scope when an environment secret is missing.
+Keep all seven credentials in GitHub environments. Configure each branch
+and tag rule separately. Do not define fallback secrets at repository or
+organization scope. Each job maps credentials to process variables only
+in the step that consumes them.
+
+| Environment | Allowed refs | Secrets | Jobs |
+| --- | --- | --- | --- |
+| `release-signing` | Tags `v*` | `OTA_SIGNING_PRIVATE_KEY` | `sign-windows` |
+| `dpi-signing` | Branch `main` | `DPI_SIGNING_PRIVATE_KEY`, `DPI_SIGNING_PRIVATE_KEY_PASSWORD` | `sign-dpi` |
+| `r2-publish` | Tags `v*` | `R2_PUBLISH_ACCESS_KEY_ID`, `R2_PUBLISH_SECRET_ACCESS_KEY`, `R2_PUBLISH_ACCOUNT_ID` | `mirror-r2` |
+| `gitlab-ota` | Branch `main` and tags `v*` | `GITLAB_OTA_TOKEN` | `mirror-gitlab`, `rollback-gitlab` |
+
+`prepare-release` verifies the signed metadata and records the file hashes.
+Each publisher checks the same files on a fresh runner. R2 serves older
+clients, then GitLab promotes and verifies the stable metadata. Only then
+can `release-on-tag` use `contents: write` to publish GitHub Latest. Manual
+rollback runs on protected `main` and restores an existing GitLab version.
+
+DPI sync runs daily and on manual requests from protected `main`. Keep
+`dpi-signing` free of manual approval gates so scheduled updates can finish.
+Only a changed or incomplete channel needs a signature. The signer checks
+the bundle hash and verifies its signature with the dedicated public key.
+Only `publish-dpi` has write access to the channel release.
 
 When moving the key, sign a disposable file using the destination secret
 and verify it against the updater public key from the latest released client.

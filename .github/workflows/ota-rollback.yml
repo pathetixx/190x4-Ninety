@@ -14,6 +14,9 @@ permissions:
 jobs:
   rollback-gitlab:
     if: github.ref == 'refs/heads/main' && github.ref_protected
+    environment:
+      name: gitlab-ota
+      deployment: false
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
@@ -23,10 +26,10 @@ jobs:
 
       - name: Restore verified immutable GitLab metadata
         env:
-          GITLAB_TOKEN: ${{ secrets.GITLAB_TOKEN }}
+          GITLAB_TOKEN: ${{ secrets.GITLAB_OTA_TOKEN }}
           GITLAB_PROJECT_ID: "83749391"
           ROLLBACK_VERSION: ${{ inputs.version }}
-        run: python scripts/gitlab_mirror.py --rollback "$ROLLBACK_VERSION"
+        run: python -I scripts/gitlab_mirror.py --rollback "$ROLLBACK_VERSION"
 
       - name: Verify stable GitLab endpoint
         env:
