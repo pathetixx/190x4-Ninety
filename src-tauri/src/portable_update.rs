@@ -28,8 +28,12 @@
 // the program files from NinetyData and sets aside data created in nested
 // copies into `NinetyData.recovered-*` (`cleanup_nested_layers`).
 
+use blake2::{Blake2s256, Digest};
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+use std::io::{Read, Write};
 use std::path::{Component, Path, PathBuf};
+use std::sync::Mutex;
 use std::time::Duration;
 use tauri::ipc::Channel;
 use tauri_plugin_updater::UpdaterExt;
@@ -100,6 +104,7 @@ pub struct Applied {
 
 fn validate_version(version: &str) -> Result<(), String> {
     let ok = !version.is_empty()
+        && !matches!(version, "." | "..")
         && version.len() <= 64
         && version
             .chars()
@@ -153,14 +158,61 @@ fn common_root(paths: &[PathBuf]) -> Option<PathBuf> {
     shared.then(|| PathBuf::from(first))
 }
 
+type Contents = BTreeMap<PathBuf, (u64, [u8; 32])>;
+
+// Never rebuild the reference from writable staging. A new process must download
+// and verify its own archive before it can apply an update.
+static VERIFIED_STAGE: Mutex<Option<(PathBuf, Contents)>> = Mutex::new(None);
+
+fn copy_and_hash(
+    mut source: impl Read,
+    mut destination: impl Write,
+    limit: u64,
+) -> Result<(u64, [u8; 32]), String> {
+    let mut buffer = vec![0u8; 64 * 1024];
+    let mut digest = Blake2s256::new();
+    let mut total = 0u64;
+    loop {
+        let n = source
+            .read(&mut buffer)
+            .map_err(|e| format!("read update: {e}"))?;
+        if n == 0 {
+            break;
+        }
+        total += n as u64;
+        if total > limit {
+            return Err("portable file exceeds expected size".into());
+        }
+        digest.update(&buffer[..n]);
+        destination
+            .write_all(&buffer[..n])
+            .map_err(|e| format!("write update: {e}"))?;
+    }
+    Ok((total, digest.finalize().into()))
+}
+
+fn check_file(root: &Path, rel: &Path, expected: &(u64, [u8; 32])) -> Result<(), String> {
+    if target_crosses_link(root, rel) {
+        return Err("link in portable update".into());
+    }
+    let file = std::fs::File::open(root.join(rel)).map_err(|e| format!("open update file: {e}"))?;
+    if copy_and_hash(file, std::io::sink(), expected.0)? != *expected {
+        return Err("portable file differs from verified archive".into());
+    }
+    Ok(())
+}
+
 /// Unpacks the signed (already verified by the plugin) ZIP into staging.
-pub fn stage_archive(root: &Path, version: &str, bytes: &[u8]) -> Result<PathBuf, String> {
+fn stage_archive(root: &Path, version: &str, bytes: &[u8]) -> Result<(PathBuf, Contents), String> {
     validate_version(version)?;
     // The staging of an interrupted replacement is material for rolling it back: finish it first,
     // otherwise the cleanup below would destroy it, and the rollback would put old files
     // over the freshly unpacked ones.
     finish_interrupted(root)?;
     let staging_root = root.join(STAGING_DIR);
+    if crate::app_paths::is_link(&staging_root) {
+        return Err("portable staging is a link".into());
+    }
     if staging_root.exists() {
         std::fs::remove_dir_all(&staging_root).map_err(|e| format!("clear update staging: {e}"))?;
     }
@@ -170,10 +222,10 @@ pub fn stage_archive(root: &Path, version: &str, bytes: &[u8]) -> Result<PathBuf
     if result.is_err() {
         let _ = std::fs::remove_dir_all(&staging_root);
     }
-    result.map(|()| staging)
+    result.map(|contents| (staging, contents))
 }
 
-fn extract_archive(staging: &Path, bytes: &[u8]) -> Result<(), String> {
+fn extract_archive(staging: &Path, bytes: &[u8]) -> Result<Contents, String> {
     let mut zip = zip::ZipArchive::new(std::io::Cursor::new(bytes))
         .map_err(|e| format!("open portable zip: {e}"))?;
     if zip.len() > MAX_ENTRIES {
@@ -199,6 +251,7 @@ fn extract_archive(staging: &Path, bytes: &[u8]) -> Result<(), String> {
     }
     let names: Vec<PathBuf> = files.iter().map(|(_, n)| n.clone()).collect();
     let prefix = common_root(&names);
+    let mut contents = Contents::new();
     let mut has_exe = false;
     let mut has_marker = false;
     for (i, name) in files {
@@ -222,15 +275,18 @@ fn extract_archive(staging: &Path, bytes: &[u8]) -> Result<(), String> {
             std::fs::create_dir_all(parent).map_err(|e| format!("mkdir {parent:?}: {e}"))?;
         }
         let mut entry = zip.by_index(i).map_err(|e| format!("zip entry {i}: {e}"))?;
-        let mut file =
-            std::fs::File::create(&out).map_err(|e| format!("create {}: {e}", rel.display()))?;
-        std::io::copy(&mut entry, &mut file)
-            .map_err(|e| format!("unzip {}: {e}", rel.display()))?;
+        let mut file = std::fs::File::create_new(&out)
+            .map_err(|e| format!("create {}: {e}", rel.display()))?;
+        let size = entry.size();
+        let fingerprint = copy_and_hash(&mut entry, &mut file, size)?;
+        if fingerprint.0 != size || contents.insert(rel, fingerprint).is_some() {
+            return Err("invalid or duplicate portable zip entry".into());
+        }
     }
     if !has_exe || !has_marker {
         return Err("portable zip does not contain Ninety.exe and Ninety.portable".into());
     }
-    Ok(())
+    Ok(contents)
 }
 
 fn list_files(dir: &Path, base: &Path, out: &mut Vec<PathBuf>) -> Result<(), String> {
@@ -248,6 +304,8 @@ fn list_files(dir: &Path, base: &Path, out: &mut Vec<PathBuf>) -> Result<(), Str
                 .strip_prefix(base)
                 .map_err(|e| format!("staging path {path:?}: {e}"))?;
             out.push(rel.to_path_buf());
+        } else {
+            return Err("unexpected file type in portable directory".into());
         }
     }
     Ok(())
@@ -612,11 +670,27 @@ fn finish_interrupted(root: &Path) -> Result<(), String> {
 
 /// Puts staging in place of the program. On error everything already done is rolled back
 /// and Err is returned; on success — a plan for rolling back if the new exe doesn't start.
-pub fn apply_staged(root: &Path, staging: &Path) -> Result<Vec<Applied>, String> {
+fn apply_staged(
+    root: &Path,
+    staging: &Path,
+    verified: Option<&Contents>,
+) -> Result<Vec<Applied>, String> {
     // The backups of an interrupted replacement are the only way back: finish
     // it first, otherwise old_path_for would delete them as outdated.
     finish_interrupted(root)?;
+    if crate::app_paths::is_link(staging) || crate::app_paths::is_link(&root.join(STAGING_DIR)) {
+        return Err("link in portable staging path".into());
+    }
     let plan = plan_replacement(root, staging)?;
+    if let Some(expected) = verified {
+        if expected.len() != plan.len() || !expected.contains_key(Path::new(PORTABLE_MARKER)) {
+            return Err("portable file set changed since download".into());
+        }
+        for item in &plan {
+            let hash = expected.get(&item.rel).ok_or("unexpected portable file")?;
+            check_file(staging, &item.rel, hash)?;
+        }
+    }
     // The journal comes before the first rename: if the replacement breaks off, the next start
     // rolls it back based on it.
     write_journal(root, staging, JournalState::Applying, &plan)?;
@@ -624,6 +698,15 @@ pub fn apply_staged(root: &Path, staging: &Path) -> Result<Vec<Applied>, String>
         if let Err(error) = apply_one(root, staging, item) {
             rollback(root, staging, &plan);
             return Err(error);
+        }
+    }
+    // Close the verification-to-rename gap before marking complete or launching.
+    if let Some(expected) = verified {
+        for (rel, hash) in expected {
+            if let Err(error) = check_file(root, rel, hash) {
+                rollback(root, staging, &plan);
+                return Err(error);
+            }
         }
     }
     // If the mark didn't get written, no big deal: the start will see that all files are replaced.
@@ -1011,7 +1094,7 @@ pub(crate) fn promote_nested(
         return Err("origin program folder contains links".into());
     }
     let staging = stage_nested_program(nested, origin)?;
-    match apply_staged(origin, &staging) {
+    match apply_staged(origin, &staging, None) {
         Ok(_) => Ok(true),
         Err(error) => {
             let _ = std::fs::remove_dir_all(&staging);
@@ -1139,11 +1222,15 @@ pub async fn portable_update_download(
     let version = update.version.clone();
     tokio::task::spawn_blocking(move || {
         let _lock = try_update_lock(&root)?;
-        stage_archive(&root, &version, &bytes)
+        let mut verified = VERIFIED_STAGE
+            .lock()
+            .map_err(|_| "portable verification state unavailable")?;
+        *verified = None;
+        *verified = Some(stage_archive(&root, &version, &bytes)?);
+        Ok::<(), String>(())
     })
     .await
     .map_err(|e| format!("portable update staging was interrupted: {e}"))?
-    .map(|_| ())
 }
 
 /// Installs the staged version and starts the new Ninety.exe. Ok(()) means the new
@@ -1156,7 +1243,15 @@ pub fn apply_and_launch(version: &str) -> Result<(), String> {
     if !staging.is_dir() {
         return Err("portable update is not downloaded".into());
     }
-    let applied = apply_staged(&root, &staging)?;
+    let (path, expected) = VERIFIED_STAGE
+        .lock()
+        .map_err(|_| "portable verification state unavailable")?
+        .take()
+        .ok_or("portable update requires a verified download")?;
+    if path != staging {
+        return Err("portable update version mismatch".into());
+    }
+    let applied = apply_staged(&root, &staging, Some(&expected))?;
     let spawned = std::process::Command::new(root.join(MAIN_EXE))
         .arg(format!("--wait-parent={}", std::process::id()))
         .current_dir(&root)
@@ -1171,7 +1266,6 @@ pub fn apply_and_launch(version: &str) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::io::Write;
 
     fn temp_root(tag: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!(
@@ -1227,7 +1321,7 @@ mod tests {
             ("Ninety/Ninety.portable", "portable=1"),
             ("Ninety/dpi/lists/a.txt", "list"),
         ]);
-        let staging = stage_archive(&root, "1.2.3", &zip).unwrap();
+        let (staging, _) = stage_archive(&root, "1.2.3", &zip).unwrap();
         assert_eq!(
             std::fs::read_to_string(staging.join("Ninety.exe")).unwrap(),
             "new-exe"
@@ -1248,6 +1342,36 @@ mod tests {
     }
 
     #[test]
+    fn changed_staging_is_refused_before_any_program_file_is_replaced() {
+        let root = temp_root("verified-set");
+        let zip = zip_with(&[
+            ("Ninety/Ninety.exe", "new-exe"),
+            ("Ninety/Ninety.portable", "marker"),
+            ("Ninety/dpi/list.txt", "expected"),
+        ]);
+        std::fs::write(root.join(MAIN_EXE), "old").unwrap();
+        for change in ["marker", "missing", "extra", "modified", "renamed"] {
+            let (staging, expected) = stage_archive(&root, "2.0.0", &zip).unwrap();
+            let component = staging.join("dpi/list.txt");
+            match change {
+                "marker" => std::fs::remove_file(staging.join(PORTABLE_MARKER)).unwrap(),
+                "missing" => std::fs::remove_file(component).unwrap(),
+                "extra" => std::fs::write(staging.join("extra"), []).unwrap(),
+                "modified" => std::fs::write(component, "tampered").unwrap(),
+                _ => std::fs::rename(component, staging.join("other")).unwrap(),
+            }
+            assert!(
+                apply_staged(&root, &staging, Some(&expected)).is_err(),
+                "{change}"
+            );
+            assert_eq!(read(&root, MAIN_EXE), "old");
+            assert!(!root.join(JOURNAL_FILE).exists());
+            assert!(!root.join(PORTABLE_MARKER).exists());
+        }
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
     fn apply_replaces_program_files_and_keeps_user_data() {
         let root = temp_root("apply");
         std::fs::write(root.join("Ninety.exe"), "old-exe").unwrap();
@@ -1260,8 +1384,8 @@ mod tests {
             ("Ninety/sing-box.exe", "new-core"),
             ("Ninety/flags/ru.svg", "flag"),
         ]);
-        let staging = stage_archive(&root, "2.0.0", &zip).unwrap();
-        let applied = apply_staged(&root, &staging).unwrap();
+        let (staging, verified) = stage_archive(&root, "2.0.0", &zip).unwrap();
+        let applied = apply_staged(&root, &staging, Some(&verified)).unwrap();
         assert_eq!(applied.len(), 4);
         assert_eq!(
             std::fs::read_to_string(root.join("Ninety.exe")).unwrap(),
@@ -1491,8 +1615,8 @@ mod tests {
             ("Ninety/Ninety.portable", "portable=1"),
             ("Ninety/sing-box.exe", "new-core"),
         ]);
-        let staging = stage_archive(&root, "2.0.0", &zip).unwrap();
-        let applied = apply_staged(&root, &staging).unwrap();
+        let (staging, verified) = stage_archive(&root, "2.0.0", &zip).unwrap();
+        let applied = apply_staged(&root, &staging, Some(&verified)).unwrap();
         assert!(rollback(&root, &staging, &applied));
         assert_eq!(
             std::fs::read_to_string(root.join("Ninety.exe")).unwrap(),
@@ -1531,7 +1655,7 @@ mod tests {
             ("Ninety/dpi/new.txt", "new-list"),
             ("Ninety/flags/ru.svg", "flag"),
         ]);
-        let staging = stage_archive(&root, "2.0.0", &zip).unwrap();
+        let (staging, _) = stage_archive(&root, "2.0.0", &zip).unwrap();
         (root, staging)
     }
 
@@ -1582,7 +1706,7 @@ mod tests {
     #[test]
     fn complete_journal_leads_to_plain_cleanup() {
         let (root, staging) = staged_update("complete");
-        apply_staged(&root, &staging).unwrap();
+        apply_staged(&root, &staging, None).unwrap();
         let journal =
             parse_journal(&root, &std::fs::read(root.join(JOURNAL_FILE)).unwrap()).unwrap();
         assert_eq!(journal.state, JournalState::Complete);
@@ -1622,7 +1746,7 @@ mod tests {
     #[test]
     fn interrupted_rollback_is_finished_on_start() {
         let (root, staging) = staged_update("rolling-back");
-        let plan = apply_staged(&root, &staging).unwrap();
+        let plan = apply_staged(&root, &staging, None).unwrap();
         // The new exe didn't start, and the rollback broke off after the first file.
         write_journal(&root, &staging, JournalState::RollingBack, &plan).unwrap();
         assert!(rollback_one(&root, &staging, plan.last().unwrap()));
