@@ -517,11 +517,16 @@ jobs:
       - name: Sign the verified NSIS and Portable files
         shell: bash
         env:
-          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.OTA_SIGNING_PRIVATE_KEY }}
         run: |
+          set +x
           set -euo pipefail
+          : "${TAURI_SIGNING_PRIVATE_KEY:?Missing OTA signing key in release-signing}"
           for file in signatures/*-setup.exe signatures/*_windows-x64-portable.zip; do
-            node_modules/.bin/tauri signer sign --password "" "$file"
+            if ! node_modules/.bin/tauri signer sign --password "" "$file" >/dev/null 2>&1; then
+              echo "::error::OTA signing failed for $file"
+              exit 1
+            fi
             test -s "$file.sig"
           done
 
