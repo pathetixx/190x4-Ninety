@@ -1868,6 +1868,8 @@ export const pl = {
     clearConfirm: "Usunąć hasło? Profile i subskrypcje będą zapisane w NinetyData zwykłym tekstem.",
     prompt: "Wymyśl hasło do danych (co najmniej 12 znaków). Ninety zapyta o nie przy każdym uruchomieniu. Jeśli je zapomnisz, zapisanych profili nie da się otworzyć.",
     recoveryPrompt: "Profile i subskrypcje są chronione hasłem. Wpisz je, aby je otworzyć:",
+    confirmPassword: "Powtórz hasło",
+    passwordMismatch: "Hasła nie są zgodne",
     unlockFailed: "Nieprawidłowe hasło. Spróbuj ponownie.",
     configured: "Dane są chronione hasłem.",
     cleared: "Hasło usunięte. Dane są zapisywane bez szyfrowania.",

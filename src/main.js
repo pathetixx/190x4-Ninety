@@ -39,6 +39,7 @@ import { mountSettings } from "/lib/settings-view.js";
 import { pathNeedsRestart } from "/lib/restart-policy.js";
 import { a11ySwitch } from "/lib/switch-a11y.js";
 import { escapeAttr, escapeHtml } from "/lib/esc.js";
+import { requestPortablePassword } from "/lib/portable-password.js";
 import { openConfirmModal } from "/lib/confirm-modal.js";
 import { usableNodes } from "/lib/node-validation.js";
 import { clearNodeQuarantine, matchCoreOutboundRejection, quarantineNode } from "/lib/node-quarantine.js";
@@ -229,7 +230,7 @@ async function unlockPortableSecretsForRecovery() {
     if (!status?.portable || !status.locked) return;
     let message = t("portable.recoveryPrompt");
     for (;;) {
-      const passphrase = window.prompt(message);
+      const passphrase = await requestPortablePassword({ message });
       if (passphrase == null || passphrase === "") return;
       try {
         await invoke("portable_secrets_set_passphrase", { passphrase });

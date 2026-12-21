@@ -1844,6 +1844,8 @@ export const zh = {
     clearConfirm: "要移除密码吗？配置文件和订阅将以明文保存在 NinetyData 中。",
     prompt: "为你的数据设置密码（至少 12 个字符）。Ninety 每次启动都会询问。如果忘记密码，已保存的配置文件将无法打开。",
     recoveryPrompt: "你的配置文件和订阅受密码保护。输入密码以打开：",
+    confirmPassword: "再次输入密码",
+    passwordMismatch: "密码不一致",
     unlockFailed: "密码错误，请重试。",
     configured: "你的数据已受密码保护。",
     cleared: "已移除密码。数据将以不加密的方式保存。",

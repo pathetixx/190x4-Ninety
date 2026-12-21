@@ -1860,6 +1860,8 @@ export const it = {
     clearConfirm: "Rimuovere la password? Profili e abbonamenti verranno salvati in chiaro in NinetyData.",
     prompt: "Scegli una password per i tuoi dati (almeno 12 caratteri). Ninety la chiederà a ogni avvio. Se la dimentichi, i profili salvati non si potranno aprire.",
     recoveryPrompt: "Profili e abbonamenti sono protetti da una password. Inseriscila per aprirli:",
+    confirmPassword: "Ripeti la password",
+    passwordMismatch: "Le password non coincidono",
     unlockFailed: "Password errata. Riprova.",
     configured: "I tuoi dati sono protetti dalla password.",
     cleared: "Password rimossa. I dati vengono salvati senza cifratura.",

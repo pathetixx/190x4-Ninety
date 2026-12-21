@@ -1852,6 +1852,8 @@ export const en = {
     clearConfirm: "Remove the password? Profiles and subscriptions will be saved in NinetyData as plain text.",
     prompt: "Choose a password for your data (at least 12 characters). Ninety will ask for it every time it starts. If you forget it, the saved profiles cannot be opened.",
     recoveryPrompt: "Your profiles and subscriptions are protected by a password. Enter it to open them:",
+    confirmPassword: "Repeat password",
+    passwordMismatch: "Passwords do not match",
     unlockFailed: "Wrong password. Try again.",
     configured: "Your data is protected by the password.",
     cleared: "Password removed. Data is saved without encryption.",

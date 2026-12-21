@@ -1860,6 +1860,8 @@ export const es = {
     clearConfirm: "¿Quitar la contraseña? Los perfiles y las suscripciones se guardarán en NinetyData como texto plano.",
     prompt: "Elige una contraseña para tus datos (mínimo 12 caracteres). Ninety la pedirá en cada inicio. Si la olvidas, no podrás abrir los perfiles guardados.",
     recoveryPrompt: "Tus perfiles y suscripciones están protegidos con contraseña. Introdúcela para abrirlos:",
+    confirmPassword: "Repite la contraseña",
+    passwordMismatch: "Las contraseñas no coinciden",
     unlockFailed: "Contraseña incorrecta. Inténtalo de nuevo.",
     configured: "Tus datos están protegidos con la contraseña.",
     cleared: "Contraseña quitada. Los datos se guardan sin cifrar.",

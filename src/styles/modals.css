@@ -105,6 +105,19 @@
   background: linear-gradient(90deg, transparent, rgba(255, 62, 92, 0.42), transparent);
   pointer-events: none;
 }
+.portable-password { margin: auto; color: var(--text-hi); }
+.portable-password::backdrop { background: rgba(5, 5, 7, 0.68); }
+.portable-password input {
+  display: block;
+  width: 100%;
+  margin-top: 12px;
+  padding: 10px 12px;
+  color: inherit;
+  background: var(--ink-1);
+  border: 1px solid var(--text-mid);
+  border-radius: var(--r-sm);
+}
+.portable-password input:focus { outline: 2px solid var(--accent-bright); }
 .confirm-modal__head {
   display: flex;
   flex-direction: column;

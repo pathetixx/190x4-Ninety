@@ -62,7 +62,7 @@ pub(crate) fn state_backup_save_blocking(app: AppHandle, json: String) -> Result
     let _guard = BACKUP_LOCK
         .lock()
         .map_err(|_| "state backup lock poisoned")?;
-    let _secrets = crate::secrets::secret_io_guard();
+    let _secrets = crate::secrets::secret_io_guard()?;
     if !backup_generation_matches(&BACKUP_GENERATION, generation) {
         return Err("state backup save invalidated by sensitive-data clear".into());
     }
@@ -77,31 +77,12 @@ pub(crate) fn state_backup_save_blocking(app: AppHandle, json: String) -> Result
     for old_path in [&path, &old_backup, &old_rollback] {
         migrate_plaintext_backup_if_needed(&app, old_path)?;
     }
-    let tmp = path.with_extension("json.tmp");
-    {
-        use std::io::Write;
-        let mut file = std::fs::File::create(&tmp).map_err(|e| format!("create tmp: {e}"))?;
-        file.write_all(&sealed)
-            .map_err(|e| format!("write tmp: {e}"))?;
-        file.sync_all().map_err(|e| format!("sync tmp: {e}"))?;
+    // Do not truncate a surviving legacy .tmp before committing the new primary.
+    // Never rotate a broken primary over the last readable backup.
+    if path.is_file() && read_snapshot(&app, &path).is_some() {
+        crate::atomic_file::copy_replace(&path, &old_backup, "state backup rotation")?;
     }
-    // On Windows, rename over an existing file fails. The previous snapshot is not
-    // deleted but set aside in .bak: a crash in the window "deleted the old one, didn't rename
-    // the new one" would leave the user with no backup at all — now at least the previous one survives.
-    let bak = old_backup;
-    if path.exists() {
-        if bak.exists() {
-            std::fs::remove_file(&bak).map_err(|e| format!("remove bak: {e}"))?;
-        }
-        std::fs::rename(&path, &bak).map_err(|e| format!("rotate old: {e}"))?;
-    }
-    if let Err(e) = std::fs::rename(&tmp, &path) {
-        if bak.exists() && !path.exists() {
-            let _ = std::fs::rename(&bak, &path);
-        }
-        return Err(format!("rename: {e}"));
-    }
-    Ok(())
+    crate::atomic_file::write_bytes_replace(&path, &sealed, "state backup")
 }
 
 fn snapshot_keys(value: &serde_json::Value) -> Option<&serde_json::Map<String, serde_json::Value>> {
@@ -259,7 +240,7 @@ fn state_backup_load_blocking(app: AppHandle) -> Result<Option<String>, String> 
     let _guard = BACKUP_LOCK
         .lock()
         .map_err(|_| "state backup lock poisoned")?;
-    let _secrets = crate::secrets::secret_io_guard();
+    let _secrets = crate::secrets::secret_io_guard()?;
     let path = backup_path(&app)?;
     // Check both files even if primary is valid: this lets us
     // migrate a leftover legacy plaintext .bak and not keep a second
@@ -268,7 +249,11 @@ fn state_backup_load_blocking(app: AppHandle) -> Result<Option<String>, String> 
     let backup_path = path.with_extension("json.bak");
     let backup = read_snapshot(&app, &backup_path);
     let migration_backup = read_snapshot(&app, &path.with_extension("json.legacy.bak"));
-    Ok(primary.or(backup).or(migration_backup))
+    Ok(primary.or(backup).or(migration_backup).or_else(|| {
+        let bytes = std::fs::read(path.with_extension("json.tmp")).ok()?;
+        let raw = String::from_utf8(crate::secrets::open_for_app(&app, &bytes).ok()?).ok()?;
+        valid_snapshot_str(&raw).then_some(raw)
+    }))
 }
 
 /// Explicit private wipe: the frontend has already deleted the localStorage profiles, here we erase
@@ -287,7 +272,7 @@ fn state_backup_clear_blocking(app: AppHandle) -> Result<u32, String> {
     let _guard = BACKUP_LOCK
         .lock()
         .map_err(|_| "state backup lock poisoned")?;
-    let _secrets = crate::secrets::secret_io_guard();
+    let _secrets = crate::secrets::secret_io_guard()?;
     // Invalidation happens before deleting files: even if remove fails,
     // save requests started before clear can no longer write the old snapshot.
     BACKUP_GENERATION.fetch_add(1, Ordering::AcqRel);
@@ -301,6 +286,18 @@ fn state_backup_clear_blocking(app: AppHandle) -> Result<u32, String> {
     ] {
         if remove_file_if_exists(&p)? {
             removed += 1;
+        }
+    }
+    if let Some(dir) = path.parent() {
+        for entry in std::fs::read_dir(dir).map_err(|e| format!("state backup cleanup: {e}"))? {
+            let entry = entry.map_err(|e| format!("state backup cleanup: {e}"))?;
+            let name = entry.file_name();
+            if name.to_str().is_some_and(|s| {
+                s.starts_with(".state-backup.json.") && crate::secrets::is_temporary(&entry.path())
+            }) && remove_file_if_exists(&entry.path())?
+            {
+                removed += 1;
+            }
         }
     }
     Ok(removed)

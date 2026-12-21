@@ -1844,6 +1844,8 @@ export const ko = {
     clearConfirm: "비밀번호를 제거할까요? 프로필과 구독이 NinetyData에 일반 텍스트로 저장됩니다.",
     prompt: "데이터용 비밀번호를 정하세요(12자 이상). Ninety는 실행할 때마다 비밀번호를 묻습니다. 잊어버리면 저장된 프로필을 열 수 없습니다.",
     recoveryPrompt: "프로필과 구독이 비밀번호로 보호되어 있습니다. 열려면 비밀번호를 입력하세요:",
+    confirmPassword: "비밀번호 확인",
+    passwordMismatch: "비밀번호가 일치하지 않습니다",
     unlockFailed: "비밀번호가 틀렸습니다. 다시 시도하세요.",
     configured: "데이터가 비밀번호로 보호되고 있습니다.",
     cleared: "비밀번호를 제거했습니다. 데이터는 암호화 없이 저장됩니다.",

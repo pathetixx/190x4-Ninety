@@ -1852,6 +1852,8 @@ export const tr = {
     clearConfirm: "Parola kaldırılsın mı? Profiller ve abonelikler NinetyData içinde düz metin olarak saklanacak.",
     prompt: "Verileriniz için bir parola belirleyin (en az 12 karakter). Ninety her açılışta bunu soracak. Unutursanız kayıtlı profiller açılamaz.",
     recoveryPrompt: "Profilleriniz ve abonelikleriniz parolayla korunuyor. Açmak için parolayı girin:",
+    confirmPassword: "Parolayı tekrarlayın",
+    passwordMismatch: "Parolalar eşleşmiyor",
     unlockFailed: "Parola yanlış. Tekrar deneyin.",
     configured: "Verileriniz parolayla korunuyor.",
     cleared: "Parola kaldırıldı. Veriler şifrelenmeden kaydediliyor.",

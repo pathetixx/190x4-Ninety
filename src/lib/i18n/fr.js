@@ -1860,6 +1860,8 @@ export const fr = {
     clearConfirm: "Supprimer le mot de passe ? Les profils et les abonnements seront enregistrés en clair dans NinetyData.",
     prompt: "Choisissez un mot de passe pour vos données (12 caractères minimum). Ninety le demandera à chaque démarrage. Si vous l'oubliez, les profils enregistrés ne pourront plus être ouverts.",
     recoveryPrompt: "Vos profils et abonnements sont protégés par un mot de passe. Saisissez-le pour les ouvrir :",
+    confirmPassword: "Confirmez le mot de passe",
+    passwordMismatch: "Les mots de passe diffèrent",
     unlockFailed: "Mot de passe incorrect. Réessayez.",
     configured: "Vos données sont protégées par le mot de passe.",
     cleared: "Mot de passe supprimé. Les données sont enregistrées sans chiffrement.",

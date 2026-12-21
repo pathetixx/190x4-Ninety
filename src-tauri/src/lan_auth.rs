@@ -127,7 +127,7 @@ fn update(
     username: Option<&str>,
     password: Option<&str>,
 ) -> Result<LanCredentials, String> {
-    let _secrets = crate::secrets::secret_io_guard();
+    let _secrets = crate::secrets::secret_io_guard()?;
     let current = read(app)?;
     let next = apply_update(current.clone(), username, password, &mut OsRng);
     if current.as_ref() != Some(&next) {
@@ -160,10 +160,7 @@ pub fn apply_to_config(app: &AppHandle, raw: &str) -> String {
     if !has_lan_inbound(raw) {
         return raw.to_string();
     }
-    let credentials = {
-        let _secrets = crate::secrets::secret_io_guard();
-        read(app)
-    };
+    let credentials = crate::secrets::secret_io_guard().and_then(|_guard| read(app));
     let credentials = match credentials {
         Ok(credentials) => credentials,
         Err(error) => {

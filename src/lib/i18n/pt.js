@@ -1860,6 +1860,8 @@ export const pt = {
     clearConfirm: "Remover a senha? Perfis e assinaturas serão salvos na NinetyData como texto simples.",
     prompt: "Escolha uma senha para seus dados (pelo menos 12 caracteres). O Ninety vai pedi-la a cada inicialização. Se você esquecer, não será possível abrir os perfis salvos.",
     recoveryPrompt: "Seus perfis e assinaturas estão protegidos por senha. Digite-a para abri-los:",
+    confirmPassword: "Repita a senha",
+    passwordMismatch: "As senhas não coincidem",
     unlockFailed: "Senha incorreta. Tente novamente.",
     configured: "Seus dados estão protegidos pela senha.",
     cleared: "Senha removida. Os dados são salvos sem criptografia.",

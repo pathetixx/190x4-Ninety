@@ -1852,6 +1852,8 @@ export const de = {
     clearConfirm: "Passwort entfernen? Profile und Abonnements werden dann als Klartext in NinetyData gespeichert.",
     prompt: "Lege ein Passwort für deine Daten fest (mindestens 12 Zeichen). Ninety fragt bei jedem Start danach. Wenn du es vergisst, lassen sich die gespeicherten Profile nicht mehr öffnen.",
     recoveryPrompt: "Deine Profile und Abonnements sind mit einem Passwort geschützt. Gib es ein, um sie zu öffnen:",
+    confirmPassword: "Passwort wiederholen",
+    passwordMismatch: "Passwörter stimmen nicht überein",
     unlockFailed: "Falsches Passwort. Versuche es noch einmal.",
     configured: "Deine Daten sind mit dem Passwort geschützt.",
     cleared: "Passwort entfernt. Daten werden unverschlüsselt gespeichert.",
