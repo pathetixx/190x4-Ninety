@@ -228,6 +228,14 @@ export const it = {
     title: "Bypass DPI",
     sub: "Sblocco integrato per i servizi che non si aprono direttamente. Funziona insieme alla VPN.",
 
+    doh: {
+      title: "DNS sicuro (DoH)",
+      desc: "Invia le richieste DNS standard (UDP/53) tramite HTTPS durante l’aggiramento. Le impostazioni di Windows restano invariate.",
+      server: "Server DNS",
+      tun: "TUN usa il proprio DNS. Questa opzione vale al di fuori di TUN.",
+      failed: "DoH non disponibile. Scegli un altro server DNS o disattiva il DNS sicuro.",
+    },
+
     master: {
       offTitle: "Bypass disattivato",
       offDesc: "Le richieste ai servizi bloccati vanno dirette. Attiva il bypass — voce, messaggistica e streaming si sbloccano.",

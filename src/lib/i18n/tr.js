@@ -224,6 +224,14 @@ export const tr = {
     title: "DPI atlatma",
     sub: "Doğrudan açılmayan hizmetler için yerleşik engel kaldırma. VPN ile birlikte çalışır.",
 
+    doh: {
+      title: "Güvenli DNS (DoH)",
+      desc: "Engel aşma etkinken normal DNS sorgularını (UDP/53) HTTPS üzerinden gönder. Windows ayarları değişmez.",
+      server: "DNS sunucusu",
+      tun: "TUN kendi DNS ayarlarını kullanır. Bu seçenek TUN dışında geçerlidir.",
+      failed: "DoH kullanılamıyor. Başka bir DNS sunucusu seçin veya güvenli DNS’i kapatın.",
+    },
+
     master: {
       offTitle: "Atlatma kapalı",
       offDesc: "Engellenen hizmetlere giden istekler doğrudan gider. Atlatmayı açın — sesli görüşme, mesajlaşma ve yayın açılır.",

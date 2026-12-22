@@ -224,6 +224,14 @@ export const de = {
     title: "DPI-Umgehung",
     sub: "Integrierte Entsperrung für Dienste, die sich nicht direkt öffnen lassen. Läuft parallel zum VPN.",
 
+    doh: {
+      title: "Sicheres DNS (DoH)",
+      desc: "Bei aktiver Umgehung normale DNS-Anfragen (UDP/53) über HTTPS senden. Die Windows-Einstellungen bleiben unverändert.",
+      server: "DNS-Server",
+      tun: "TUN nutzt eigene DNS-Einstellungen. Diese Option gilt außerhalb von TUN.",
+      failed: "DoH ist nicht verfügbar. Anderen DNS-Server auswählen oder sicheres DNS deaktivieren.",
+    },
+
     master: {
       offTitle: "Umgehung aus",
       offDesc: "Anfragen an gesperrte Dienste laufen direkt. Aktiviere die Umgehung — Sprache, Messenger und Streaming öffnen sich.",

@@ -228,6 +228,14 @@ export const es = {
     title: "Evasión DPI",
     sub: "Desbloqueo integrado para servicios que no abren directamente. Funciona junto a la VPN.",
 
+    doh: {
+      title: "DNS seguro (DoH)",
+      desc: "Enviar consultas DNS normales (UDP/53) por HTTPS mientras esté activa la evasión. La configuración de Windows no cambia.",
+      server: "Servidor DNS",
+      tun: "TUN usa su propio DNS. Esta opción se aplica fuera de TUN.",
+      failed: "DoH no está disponible. Elige otro servidor DNS o desactiva el DNS seguro.",
+    },
+
     master: {
       offTitle: "Evasión desactivada",
       offDesc: "Las solicitudes a servicios bloqueados van directas. Activa la evasión — se abren la voz, los mensajeros y el streaming.",

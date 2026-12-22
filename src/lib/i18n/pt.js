@@ -228,6 +228,14 @@ export const pt = {
     title: "Contornar DPI",
     sub: "Desbloqueio integrado para serviços que não abrem diretamente. Funciona em paralelo com a VPN.",
 
+    doh: {
+      title: "DNS seguro (DoH)",
+      desc: "Enviar consultas DNS comuns (UDP/53) por HTTPS durante o contorno. As configurações do Windows permanecem inalteradas.",
+      server: "Servidor DNS",
+      tun: "O TUN usa seu próprio DNS. Esta opção se aplica fora do TUN.",
+      failed: "DoH indisponível. Escolha outro servidor DNS ou desative o DNS seguro.",
+    },
+
     master: {
       offTitle: "Contorno desativado",
       offDesc: "Os pedidos aos serviços bloqueados seguem diretos. Ative o contorno — voz, mensagens e streaming abrem-se.",

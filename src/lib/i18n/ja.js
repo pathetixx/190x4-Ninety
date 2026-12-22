@@ -220,6 +220,14 @@ export const ja = {
     title: "DPI回避",
     sub: "直接開けないサービス向けの内蔵アンブロック。VPNと併用して動作します。",
 
+    doh: {
+      title: "セキュア DNS (DoH)",
+      desc: "回避中は通常の DNS クエリ (UDP/53) を HTTPS で送信します。Windows の設定は変わりません。",
+      server: "DNS サーバー",
+      tun: "TUN は独自の DNS を使います。この設定は TUN 以外で有効です。",
+      failed: "DoH を利用できません。別の DNS サーバーを選択するか、セキュア DNS をオフにしてください。",
+    },
+
     master: {
       offTitle: "回避オフ",
       offDesc: "ブロックされたサービスへのリクエストは直接送られます。回避をオンにすると、音声・メッセンジャー・ストリーミングが開きます。",

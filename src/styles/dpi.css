@@ -538,6 +538,12 @@
 /* ═══════════════════════════════════════════
    UDP FAKE PAYLOADS + DISCORD CACHE
 ═══════════════════════════════════════════ */
+.dpi-doh-url { overflow-wrap: anywhere; }
+.dpi-doh-custom {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 8px;
+}
 .dpi-fake-row {
   display: grid;
   grid-template-columns: minmax(110px, 0.7fr) minmax(0, 1.3fr);

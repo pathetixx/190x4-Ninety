@@ -20,7 +20,7 @@ const MAX_DOH_RESPONSE_BYTES: usize = 64 * 1024;
 
 // Builds a DNS A-query wire packet for host. The transaction ID is random: a fixed
 // ID let a stray/late UDP packet predictably pass the first check.
-fn build_dns_query(host: &str) -> Result<Vec<u8>, String> {
+pub(crate) fn build_dns_query(host: &str) -> Result<Vec<u8>, String> {
     let host = host.trim().trim_end_matches('.');
     if host.is_empty() {
         return Err("DNS probe host is empty".into());
@@ -135,16 +135,12 @@ fn parse_dns_question(message: &[u8], start: usize) -> Result<DnsQuestion, Strin
     })
 }
 
-fn validate_dns_response(resp: &[u8], query: &[u8]) -> Result<(), String> {
+pub(crate) fn matches_question(resp: &[u8], query: &[u8]) -> Result<(), String> {
     if resp.len() < 12 || query.len() < 17 {
         return Err("invalid DNS response (short packet)".into());
     }
     if resp[..2] != query[..2] || resp[2] & 0x80 == 0 {
         return Err("invalid DNS response (id/QR mismatch)".into());
-    }
-    let rcode = resp[3] & 0x0f;
-    if rcode != 0 {
-        return Err(format!("DNS response returned RCODE={rcode}"));
     }
     let qdcount = u16::from_be_bytes([resp[4], resp[5]]);
     if qdcount != 1 {
@@ -157,7 +153,15 @@ fn validate_dns_response(resp: &[u8], query: &[u8]) -> Result<(), String> {
     if parse_dns_question(resp, 12)? != parse_dns_question(query, 12)? {
         return Err("DNS response answers a different question".into());
     }
+    Ok(())
+}
 
+pub(crate) fn validate_dns_response(resp: &[u8], query: &[u8]) -> Result<(), String> {
+    matches_question(resp, query)?;
+    let rcode = resp[3] & 0x0f;
+    if rcode != 0 {
+        return Err(format!("DNS response returned RCODE={rcode}"));
+    }
     if answer_count(resp) > 0 {
         return Ok(());
     }
@@ -203,7 +207,7 @@ enum Target {
 // We only reject what cannot be a resolver and is a classic
 // SSRF target: link-local (including cloud metadata 169.254.169.254), unspecified,
 // multicast and documentation/benchmark ranges.
-fn is_impossible_resolver_ip(ip: std::net::IpAddr) -> bool {
+pub(crate) fn is_impossible_resolver_ip(ip: std::net::IpAddr) -> bool {
     match ip {
         std::net::IpAddr::V4(ip) => {
             let octets = ip.octets();

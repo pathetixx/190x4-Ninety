@@ -224,6 +224,14 @@ export const en = {
     title: "DPI Bypass",
     sub: "Built-in unblocking for services that won't open directly. Runs alongside the VPN.",
 
+    doh: {
+      title: "Secure DNS (DoH)",
+      desc: "Send regular DNS queries (UDP/53) over HTTPS while bypass is active. Windows settings stay unchanged.",
+      server: "DNS server",
+      tun: "TUN uses its own DNS. This option applies outside TUN.",
+      failed: "DoH is unavailable. Choose another DNS server or turn off Secure DNS.",
+    },
+
     master: {
       offTitle: "Bypass off",
       offDesc: "Requests to blocked services go direct. Turn on bypass — voice, messengers and streaming open up.",
