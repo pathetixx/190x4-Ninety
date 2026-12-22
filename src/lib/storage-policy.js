@@ -50,6 +50,8 @@ export const STORAGE_KEYS = {
   // "DPI bypass" screen settings: this is the user's choice, not telemetry, and they
   // go into the backup on par with the other settings.
   dpiEnabled: "ninety.dpi.enabled",
+  dpiDohEnabled: "ninety.dpi.dohEnabled",
+  dpiDohIp: "ninety.dpi.dohIp",
   dpiStrategy: "ninety.dpi.strategy",
   dpiGameFilter: "ninety.dpi.gameFilter",
   dpiIpset: "ninety.dpi.ipset",

@@ -220,6 +220,14 @@ export const zh = {
     title: "DPI 绕过",
     sub: "内置解锁，用于无法直接打开的服务。与 VPN 并行运行。",
 
+    doh: {
+      title: "安全 DNS (DoH)",
+      desc: "启用绕过时，通过 HTTPS 发送常规 DNS 查询 (UDP/53)。Windows 设置保持不变。",
+      server: "DNS 服务器",
+      tun: "TUN 使用自己的 DNS。此选项仅在 TUN 模式以外生效。",
+      failed: "DoH 不可用。请选择其他 DNS 服务器或关闭安全 DNS。",
+    },
+
     master: {
       offTitle: "绕过已关闭",
       offDesc: "对被封服务的请求直连。开启绕过——语音、即时通讯和流媒体即可打开。",

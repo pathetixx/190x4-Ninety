@@ -232,6 +232,14 @@ export const pl = {
     title: "Omijanie DPI",
     sub: "Wbudowane odblokowywanie usług, które nie otwierają się bezpośrednio. Działa równolegle z VPN.",
 
+    doh: {
+      title: "Bezpieczny DNS (DoH)",
+      desc: "Wysyłaj zwykłe zapytania DNS (UDP/53) przez HTTPS podczas omijania blokad. Ustawienia systemu Windows pozostaną bez zmian.",
+      server: "Serwer DNS",
+      tun: "TUN używa własnego DNS. Ta opcja działa poza TUN.",
+      failed: "DoH jest niedostępny. Wybierz inny serwer DNS lub wyłącz bezpieczny DNS.",
+    },
+
     master: {
       offTitle: "Omijanie wyłączone",
       offDesc: "Żądania do zablokowanych usług idą bezpośrednio. Włącz omijanie — głos, komunikatory i streaming się otworzą.",

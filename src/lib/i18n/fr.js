@@ -228,6 +228,14 @@ export const fr = {
     title: "Contournement DPI",
     sub: "Déblocage intégré pour les services qui ne s’ouvrent pas en direct. Fonctionne en parallèle du VPN.",
 
+    doh: {
+      title: "DNS sécurisé (DoH)",
+      desc: "Envoyer les requêtes DNS classiques (UDP/53) via HTTPS pendant le contournement. Les paramètres Windows restent inchangés.",
+      server: "Serveur DNS",
+      tun: "TUN utilise son propre DNS. Cette option s’applique hors de TUN.",
+      failed: "DoH indisponible. Choisissez un autre serveur DNS ou désactivez le DNS sécurisé.",
+    },
+
     master: {
       offTitle: "Contournement désactivé",
       offDesc: "Les requêtes vers les services bloqués passent en direct. Activez le contournement — voix, messageries et streaming s’ouvrent.",

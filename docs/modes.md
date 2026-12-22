@@ -98,6 +98,14 @@ Use them only when:
 
 Admin rights: may be required depending on the selected action and driver state.
 
+### Secure DNS with DPI Bypass
+
+For standalone use, disconnect, select **Proxy** and leave **Connect** alone. In **DPI Bypass**, turn on **Secure DNS (DoH)**, choose a resolver and enable the main bypass switch. Secure DNS is off by default. A custom resolver needs an IPv4 or IPv6 address, a certificate valid for that IP and an HTTPS endpoint at `/dns-query` on port 443.
+
+The selected resolver receives ordinary outbound UDP/53 queries from apps across Windows, including apps with their own plain UDP resolver. Single-label names, common local suffixes such as `.local` and `.lan`, reverse lookups, loopback, TCP DNS and apps using their own encrypted DNS keep their original path. Corporate domains with public suffixes can still go to the selected resolver. Leave this option off on networks that require private DNS.
+
+Ninety checks the resolver before activating the filter. If the check fails, choose another server or disable Secure DNS and start bypass again. If a request fails during use, Ninety returns a DNS error without resending that request in plaintext. Stopping bypass, switching to TUN (including Discord split routing), or running automatic strategy selection removes the filter. Windows adapter settings stay unchanged.
+
 ### YouTube video
 
 The DPI engine is zapret2 (`winws2`) with the Flowseal strategy set. Besides the strategy itself, the set has a separate profile for the servers that deliver YouTube video. **YouTube video** picks how it works:

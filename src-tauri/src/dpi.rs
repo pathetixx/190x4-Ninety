@@ -24,6 +24,8 @@ use std::time::{Duration, Instant};
 use tauri::{AppHandle, Emitter, Manager, State};
 
 mod custom;
+#[cfg(windows)]
+mod doh;
 mod winws2;
 
 use winws2::{
@@ -59,9 +61,20 @@ pub struct DpiState {
     // only under the child lock: a process exit while the session is live is a crash and
     // the dpi:exited event, while a planned stop resets the session first.
     runtime_session: AtomicU64,
+    // Installed and removed under the child lock. No handle survives its session.
+    #[cfg(windows)]
+    doh: Mutex<Option<doh::Session>>,
     // Counter of VPN node exclusion requests. DNS is awaited outside the data lock, so
     // a request overtaken by a newer one does not write its result.
     endpoint_seq: AtomicU64,
+}
+
+impl DpiState {
+    fn end_session(&self) -> u64 {
+        #[cfg(windows)]
+        drop(self.doh.lock_recover().take());
+        self.runtime_session.swap(0, Ordering::SeqCst)
+    }
 }
 
 #[derive(Default)]
@@ -101,7 +114,7 @@ fn stop_managed_child(state: &DpiState, label: &str) -> Result<(), String> {
     // will see a zero session and won't call the planned stop a crash.
     let taken = {
         let mut guard = state.child.lock_recover();
-        state.runtime_session.store(0, Ordering::SeqCst);
+        state.end_session();
         guard.take()
     };
     let Some(mut child) = taken else {
@@ -249,18 +262,32 @@ fn reap_unexpected_exit(state: &DpiState, expected: Option<u64>) -> Option<DpiEx
         _ => return None,
     };
     *guard = None;
-    state.runtime_session.store(0, Ordering::SeqCst);
+    state.end_session();
     Some(dpi_exited_event(session, status.code()))
 }
 
 fn spawn_dpi_exit_watcher(app: AppHandle, session: u64) {
     tauri::async_runtime::spawn(async move {
+        #[cfg(windows)]
+        let mut dns_failed = false;
         loop {
             tokio::time::sleep(DPI_EXIT_POLL).await;
             let exited = {
                 let state = app.state::<DpiState>();
                 if state.runtime_session.load(Ordering::SeqCst) != session {
                     return; // a planned stop or a new session — not our case
+                }
+                #[cfg(windows)]
+                {
+                    let failed = state
+                        .doh
+                        .lock_recover()
+                        .as_ref()
+                        .is_some_and(doh::Session::unhealthy);
+                    if failed != dns_failed {
+                        dns_failed = failed;
+                        let _ = app.emit("dpi:doh", (session, failed));
+                    }
                 }
                 reap_unexpected_exit(&state, Some(session))
             };
@@ -2198,7 +2225,12 @@ pub async fn dpi_start(
     youtube_ws: Option<String>,
     monkey: bool,
     logs_disabled: Option<bool>,
+    doh_ip: Option<IpAddr>,
 ) -> Result<u64, String> {
+    #[cfg(not(windows))]
+    if doh_ip.is_some() {
+        return Err(crate::util::i18n_error("dpi.doh.failed"));
+    }
     let logs_disabled = logs_disabled.unwrap_or(false);
     let generation = begin_dpi_operation(&state, "start")?;
     let _operation = DpiOperationGuard {
@@ -2213,7 +2245,7 @@ pub async fn dpi_start(
                 Ok(Some(_)) => {
                     // dead — restart it; we no longer report on the previous session
                     *guard = None;
-                    state.runtime_session.store(0, Ordering::SeqCst);
+                    state.end_session();
                 }
                 Ok(None) => return Err(crate::util::i18n_error("backend.dpi.alreadyRunning")),
                 Err(_) => return Err(crate::util::i18n_error("backend.dpi.alreadyRunning")),
@@ -2370,7 +2402,7 @@ pub async fn dpi_start(
         {
             if let Ok(Some(status)) = child.try_wait() {
                 *guard = None;
-                state.runtime_session.store(0, Ordering::SeqCst);
+                state.end_session();
                 let code = status
                     .code()
                     .map_or_else(|| "?".to_string(), |code| code.to_string());
@@ -2397,6 +2429,25 @@ pub async fn dpi_start(
                 return Err(tail);
             }
         }
+    }
+    #[cfg(windows)]
+    if let Some(ip) = doh_ip {
+        let result = tokio::select! {
+            result = doh::Session::start(&bin, ip) => result,
+            _ = wait_dpi_cancelled(&state, generation) => return Err(crate::util::i18n_error("backend.dpi.cancelled")),
+        };
+        let session = match result {
+            Ok(session) => session,
+            Err(error) => {
+                stop_managed_child(&state, "winws")?;
+                return Err(error);
+            }
+        };
+        let _child = state.child.lock_recover();
+        if state.runtime_session.load(Ordering::SeqCst) != generation {
+            return Err(crate::util::i18n_error("backend.dpi.cancelled"));
+        }
+        *state.doh.lock_recover() = Some(session);
     }
     // Survived the startup window — from here on the exit watcher keeps an eye on it.
     spawn_dpi_exit_watcher(app, generation);
@@ -2435,7 +2486,7 @@ pub fn dpi_running(app: AppHandle, state: State<'_, DpiState>) -> bool {
             Err(_) => return false,
             Ok(Some(status)) => {
                 *guard = None;
-                let session = state.runtime_session.swap(0, Ordering::SeqCst);
+                let session = state.end_session();
                 (session != 0).then(|| dpi_exited_event(session, status.code()))
             }
         }

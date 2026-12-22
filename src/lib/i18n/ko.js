@@ -220,6 +220,14 @@ export const ko = {
     title: "DPI 우회",
     sub: "직접 열리지 않는 서비스를 위한 내장 차단 해제. VPN과 함께 동작합니다.",
 
+    doh: {
+      title: "보안 DNS (DoH)",
+      desc: "우회 중에 일반 DNS 쿼리(UDP/53)를 HTTPS로 보냅니다. Windows 설정은 바뀌지 않습니다.",
+      server: "DNS 서버",
+      tun: "TUN은 자체 DNS를 사용합니다. 이 옵션은 TUN 외부에서 적용됩니다.",
+      failed: "DoH를 사용할 수 없습니다. 다른 DNS 서버를 선택하거나 보안 DNS를 끄세요.",
+    },
+
     master: {
       offTitle: "우회 꺼짐",
       offDesc: "차단된 서비스로의 요청은 직접 전송됩니다. 우회를 켜면 음성, 메신저, 스트리밍이 열립니다.",
