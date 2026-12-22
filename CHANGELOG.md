@@ -6,6 +6,22 @@ Every release, newest first — the same notes the app shows in its update windo
 
 Все релизы, свежие сверху — те же заметки, что приложение показывает в окне обновления.
 
+## v0.27.0 — 2026-12-22
+
+## English
+
+- DPI Bypass can now send standard DNS queries (UDP/53) over HTTPS without a VPN or proxy connection.
+- Secure DNS is off by default, and you can choose Cloudflare, Google, Quad9, AdGuard or enter your own resolver’s IP address.
+- Ninety checks that the DNS server responds before starting and warns you if it becomes unavailable.
+- Secure DNS stops when you turn off DPI Bypass or switch to TUN, leaving your Windows DNS settings unchanged.
+
+## Русский
+
+- Теперь «DPI-обход» может отправлять обычные DNS-запросы (UDP/53) через HTTPS без подключения к VPN или прокси.
+- Защищённый DNS по умолчанию выключен, а при включении можно выбрать Cloudflare, Google, Quad9, AdGuard или указать IP-адрес своего DNS-сервера.
+- Ninety проверяет доступность DNS-сервера перед запуском и предупреждает, если он перестаёт отвечать.
+- При выключении DPI-обхода или переходе в TUN защищённый DNS отключается, а настройки DNS в Windows остаются без изменений.
+
 ## v0.26.0 — 2026-12-21
 
 ## English
