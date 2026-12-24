@@ -221,6 +221,12 @@ export const ja = {
     sub: "直接開けないサービス向けの内蔵アンブロック。VPNと併用して動作します。",
 
     doh: {
+      hint: "IP、ドメイン、HTTPS URL を半角カンマで区切って最大 6 件入力します。予備サーバーは順に試されます。",
+      active: "使用中",
+      dns: "DNS 照会に失敗しました。サーバー名を確認してください。",
+      tls: "TLS エラー。アドレスとサーバー証明書の一致を確認してください。",
+      driver: "WinDivert による DNS キャプチャを開始できません。ドライバーと管理者権限を確認してください。",
+      rejected: "利用可能なサーバーがありません。以前の設定を維持します。",
       title: "セキュア DNS (DoH)",
       desc: "回避中は通常の DNS クエリ (UDP/53) を HTTPS で送信します。Windows の設定は変わりません。",
       server: "DNS サーバー",
@@ -1162,6 +1168,7 @@ export const ja = {
     fieldApp: "アプリケーション",
     pickRunning: "実行中から選択",
     enterManual: "名前を手動で入力",
+    browseExe: ".exe を選択",
     pickerTitle: "ネットワーク通信のある実行中アプリ",
     refresh: "更新",
     pickerLoading: "アプリ一覧を読み込み中…",

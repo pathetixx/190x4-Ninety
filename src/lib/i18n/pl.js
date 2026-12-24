@@ -233,6 +233,12 @@ export const pl = {
     sub: "Wbudowane odblokowywanie usług, które nie otwierają się bezpośrednio. Działa równolegle z VPN.",
 
     doh: {
+      hint: "Do 6 adresów IP, domen lub adresów HTTPS oddzielonych przecinkami. Serwery zapasowe są sprawdzane po kolei.",
+      active: "Aktywny",
+      dns: "Błąd zapytania DNS. Sprawdź nazwę serwera.",
+      tls: "Błąd TLS. Sprawdź zgodność adresu z certyfikatem serwera.",
+      driver: "Nie udało się przechwycić DNS przez WinDivert. Sprawdź sterownik i uprawnienia administratora.",
+      rejected: "Brak dostępnych serwerów. Zachowano poprzednie ustawienia.",
       title: "Bezpieczny DNS (DoH)",
       desc: "Wysyłaj zwykłe zapytania DNS (UDP/53) przez HTTPS podczas omijania blokad. Ustawienia systemu Windows pozostaną bez zmian.",
       server: "Serwer DNS",
@@ -1186,6 +1192,7 @@ export const pl = {
     fieldApp: "Aplikacja",
     pickRunning: "Wybierz z uruchomionych",
     enterManual: "Wprowadź nazwę ręcznie",
+    browseExe: "Wybierz .exe",
     pickerTitle: "Uruchomione aplikacje z aktywnością sieciową",
     refresh: "Odśwież",
     pickerLoading: "Odczyt listy aplikacji…",

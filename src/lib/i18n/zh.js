@@ -221,6 +221,12 @@ export const zh = {
     sub: "内置解锁，用于无法直接打开的服务。与 VPN 并行运行。",
 
     doh: {
+      hint: "输入最多 6 个 IP、域名或 HTTPS 网址，用英文逗号分隔。将按顺序尝试备用服务器。",
+      active: "使用中",
+      dns: "DNS 查询失败。请检查服务器名称。",
+      tls: "TLS 失败。请检查地址是否与服务器证书匹配。",
+      driver: "无法通过 WinDivert 启动 DNS 拦截。请检查驱动程序和管理员权限。",
+      rejected: "没有可用的服务器。已保留原设置。",
       title: "安全 DNS (DoH)",
       desc: "启用绕过时，通过 HTTPS 发送常规 DNS 查询 (UDP/53)。Windows 设置保持不变。",
       server: "DNS 服务器",
@@ -1162,6 +1168,7 @@ export const zh = {
     fieldApp: "应用",
     pickRunning: "从运行中选择",
     enterManual: "手动输入名称",
+    browseExe: "选择 .exe",
     pickerTitle: "有网络活动的运行中应用",
     refresh: "刷新",
     pickerLoading: "正在读取应用列表…",

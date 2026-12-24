@@ -503,8 +503,8 @@
 .rr-preview b { color: var(--accent-bright); font-weight: 500; }
 .rr-preview--warn { color: var(--warn); }
 
-/* process selection: two paths */
-.rr-proc-switch { display: flex; gap: 8px; }
+/* Process selection */
+.rr-proc-switch { display: flex; flex-wrap: wrap; gap: 8px; }
 .rr-pickbtn {
   display: inline-flex; align-items: center; gap: 8px;
   padding: 9px 13px;

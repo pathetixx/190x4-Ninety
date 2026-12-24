@@ -21,8 +21,8 @@ import { runtimeProbeProxyPort } from "/lib/runtime-lifecycle.js";
 import { STORAGE_KEYS } from "/lib/storage-policy.js";
 import { localizedInvoke, localizeBackendText } from "/lib/backend-errors.js";
 
-const invoke = localizedInvoke(window.__TAURI__?.core?.invoke)
-  ?? (() => Promise.reject(new Error("Tauri invoke недоступен")));
+const invokeRaw = window.__TAURI__?.core?.invoke ?? (() => Promise.reject(new Error("Tauri invoke недоступен")));
+const invoke = localizedInvoke(invokeRaw);
 const tauriListen = window.__TAURI__?.event?.listen;
 
 // Discord split routing allows keeping winws2 in TUN: it desyncs
@@ -138,7 +138,7 @@ const chipStatus = () => ({ off: t("dpi.chip.off"), starting: t("dpi.chip.starti
 const LS = {
   enabled: STORAGE_KEYS.dpiEnabled,
   dohEnabled: STORAGE_KEYS.dpiDohEnabled,
-  dohIp: STORAGE_KEYS.dpiDohIp,
+  dohServers: STORAGE_KEYS.dpiDohIp, // Also reads the original single-IP setting.
   strategy: STORAGE_KEYS.dpiStrategy,
   gameFilter: STORAGE_KEYS.dpiGameFilter,
   ipset: STORAGE_KEYS.dpiIpset,
@@ -203,11 +203,43 @@ export function dpiDohIp(raw) {
   return normalizeIp(ip).split("/")[0];
 }
 
-const savedDohIp = dpiDohIp(lsGet(LS.dohIp, DOH_PRESETS[0].ip));
+export function dpiDohServers(raw) {
+  const parts = String(raw ?? "").split(",").map(s => s.trim());
+  if (parts.length > 6) return null;
+  const servers = new Set();
+  for (const part of parts) {
+    if (!part || /[\s\\@?#]/.test(part)) return null;
+    const ip = dpiDohIp(part);
+    const full = /^https:\/\//i.test(part);
+    if (!full && !ip && /[:/]/.test(part)) return null;
+    const host = ip.includes(":") ? "[" + ip + "]" : ip || part;
+    let url;
+    try { url = new URL(full ? part : "https://" + host + "/dns-query"); }
+    catch { return null; }
+    if (url.port === "0" || url.href.length > 1024) return null;
+    const name = url.hostname;
+    if (name.startsWith("[")) {
+      if (!dpiDohIp(name.slice(1, -1))) return null;
+    } else if (dpiDohIp(name)) {
+      // URL also accepts short, octal and hexadecimal IPv4 forms.
+      if (full ? part.slice(8).split(/[:/]/)[0] !== name : ip !== name) return null;
+    } else if (!name.includes(".") || name.length > 253 ||
+      name.split(".").some(label => !/^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/i.test(label))) return null;
+    servers.add(url.href);
+  }
+  return [...servers];
+}
+
+const savedDoh = lsGet(LS.dohServers, DOH_PRESETS[0].ip);
+const validDoh = dpiDohServers(savedDoh);
 const S = {
   base: "off",          // off | starting | running | error
-  dohEnabled: !!savedDohIp && lsGet(LS.dohEnabled, "false") === "true",
-  dohIp: savedDohIp || DOH_PRESETS[0].ip,
+  dohEnabled: !!validDoh && lsGet(LS.dohEnabled, "false") === "true",
+  dohServers: validDoh ? savedDoh : DOH_PRESETS[0].ip,
+  dohProbes: [],
+  dohActive: null,
+  dohError: "",
+  dohRejected: null,
   dohDraft: null,
   dohFailed: false,
   dohBusy: false,
@@ -269,7 +301,16 @@ let ensureElevated = async () => true; // from main.js; true = we can continue (
 /* ═══════════ RENDER: SCREEN BODY ═══════════ */
 function dohCard(busy) {
   const disabled = busy || S.dohBusy || S.base === "starting" ? "disabled" : "";
-  const custom = S.dohDraft != null || !DOH_PRESETS.some(p => p.ip === S.dohIp);
+  const custom = S.dohDraft != null || !DOH_PRESETS.some(p => p.ip === S.dohServers);
+  const servers = S.dohRejected?.servers ?? dpiDohServers(S.dohServers);
+  const probes = S.dohRejected?.probes ?? S.dohProbes;
+  const rows = servers.map((url, index) => {
+    const probe = probes[index];
+    const active = !S.dohRejected && S.base === "running" && S.vpnMode !== "tun" && !S.dohFailed && index === S.dohActive;
+    const status = probe?.Err ? t(probe.Err) : probe ? probe.Ok + " " + t("units.ms") : "";
+    return `<div class="dpi-doh-result" data-active="${active}" data-failed="${!!probe?.Err}">
+      <bdi dir="ltr">${esc(url)}</bdi><span>${active ? esc(t("dpi.doh.active")) + " · " : ""}${esc(status)}</span></div>`;
+  }).join("");
   const hint = S.vpnMode === "tun" ? t("dpi.doh.tun")
     : S.dohFailed && S.base === "running" ? t("dpi.doh.failed") : t("dpi.doh.desc");
   return `<article class="dpi-card">
@@ -285,16 +326,16 @@ function dohCard(busy) {
       <label class="dpi-fake-row">
         <span class="dpi-fake-row__label">${t("dpi.doh.server")}</span>
         <select class="dpi-fake-select" data-dpi-doh-server ${disabled}>
-          ${DOH_PRESETS.map(p => `<option value="${escapeAttr(p.ip)}" ${!custom && S.dohIp === p.ip ? "selected" : ""}>${esc(p.brand)} · ${esc(p.ip)}</option>`).join("")}
+          ${DOH_PRESETS.map(p => `<option value="${escapeAttr(p.ip)}" ${!custom && S.dohServers === p.ip ? "selected" : ""}>${esc(p.brand)} · ${esc(p.ip)}</option>`).join("")}
           <option value="custom" ${custom ? "selected" : ""}>${t("settings.dns.presetCustom")}</option>
         </select>
       </label>
       ${custom ? `<form class="dpi-doh-custom" data-dpi-doh-form>
-        <input class="dpi-fake-select" dir="ltr" aria-label="DoH IP" placeholder="IPv4 / IPv6" required
-          data-dpi-doh-ip maxlength="45" spellcheck="false" autocomplete="off" value="${escapeAttr(S.dohDraft ?? S.dohIp)}" ${disabled}>
+        <input class="dpi-fake-select" dir="ltr" aria-label="${escapeAttr(t("dpi.doh.server"))}" placeholder="dns.example.org, 1.1.1.1" required
+          data-dpi-doh-ip maxlength="6154" spellcheck="false" autocomplete="off" value="${escapeAttr(S.dohDraft ?? S.dohServers)}" ${disabled}>
         <button class="btn btn--sm" type="submit" ${disabled}>${t("dpi.editor.save")}</button>
-      </form>` : ""}
-      <div class="dpi-row__d dpi-doh-url" dir="ltr">https://${esc(S.dohIp.includes(":") ? "[" + S.dohIp + "]" : S.dohIp)}/dns-query</div>` : ""}
+      </form><div class="dpi-row__d">${t("dpi.doh.hint")}</div>` : ""}
+      <div class="dpi-row__d" aria-live="polite">${S.dohBusy ? "…" : rows}</div>` : ""}
   </article>`;
 }
 
@@ -302,7 +343,11 @@ function renderBody() {
   const body = document.getElementById("dpi-body");
   if (!body) return;
   const st = effState();
-  const m = MASTER[st] || MASTER.off;
+  const dohError = st === "error" && S.dohError;
+  const m = dohError ? {
+    icon: "alert", kicker: () => S.dohError === "dpi.doh.driver" ? "ERROR · DRIVER" : "ERROR · DoH",
+    title: () => t("dpi.master.errorTitle"), desc: () => t(S.dohError),
+  } : MASTER[st] || MASTER.off;
   const switchOn = st === "running" || st === "starting";
   const cur = stratByName(S.strategy);
   const rec = recommendedStrategy(STRATEGIES, S.recommended);
@@ -315,7 +360,7 @@ function renderBody() {
       <span class="dpi-banner__icon">${ic("info", 16)}</span>
       <div>${t("dpi.banner.paused")}</div>
     </div>`;
-  } else if (st === "error") {
+  } else if (st === "error" && !dohError) {
     const reason = S.lastError
       ? esc(S.lastError.length > 400 ? S.lastError.slice(-400) : S.lastError)
       : t("dpi.banner.errorFallback");
@@ -674,6 +719,10 @@ function emitDpiChanged() {
 async function startEngine() {
   const epoch = ++dpiOperationEpoch;
   S.dohFailed = false;
+  S.dohActive = null;
+  S.dohError = "";
+  S.dohRejected = null;
+  S.dohProbes = [];
   S.base = "starting";
   renderAll();
   S.lastError = "";
@@ -683,11 +732,11 @@ async function startEngine() {
   await syncVpnNodeExclusion({ resolve: true });
   if (epoch !== dpiOperationEpoch) return false;
   try {
-    const session = await invoke("dpi_start", {
+    const session = await invokeRaw("dpi_start", {
       strategyId: stratByName(S.strategy).id, gameFilter: S.gameFilter,
       ipset: S.ipset, youtubeWs: S.youtubeWs || null, monkey: S.monkey,
       logsDisabled: !!loadOptions()?.log?.disabled,
-      dohIp: S.dohEnabled && S.vpnMode !== "tun" ? S.dohIp : null,
+      dohServers: S.dohEnabled && S.vpnMode !== "tun" ? dpiDohServers(S.dohServers) : null,
     });
     if (epoch !== dpiOperationEpoch) return false;
     dpiRuntimeGeneration = Number.isSafeInteger(session) ? session : null;
@@ -699,8 +748,10 @@ async function startEngine() {
   } catch (e) {
     if (epoch !== dpiOperationEpoch) return false;
     S.base = "error";
-    S.lastError = String(e?.message || e);
-    toast(S.lastError === t("dpi.doh.failed") ? S.lastError : t("dpi.toast.startFail"), "error", 5000);
+    const raw = String(e?.message || e);
+    S.dohError = raw.match(/^\[\[(dpi\.doh\.(?:failed|tls|dns|driver))\]\]$/)?.[1] || "";
+    S.lastError = localizeBackendText(raw);
+    toast(S.dohError ? S.lastError : t("dpi.toast.startFail"), "error", 5000);
     renderAll();
     return false;
   }
@@ -723,6 +774,7 @@ function onDpiExited(payload) {
 }
 
 function reportDpiRuntimeError(error) {
+  S.dohError = "";
   S.base = "error";
   S.lastError = String(error?.message || error);
   toast(t("prof.toastErr", { err: S.lastError }), "error", 5000);
@@ -738,6 +790,8 @@ async function stopDpiRuntime({ disableDesired = false, markOff = true } = {}) {
     return false;
   }
   dpiRuntimeGeneration = null;
+  S.dohError = "";
+  S.dohActive = null;
   if (markOff) S.base = "off";
   S.lastError = "";
   if (disableDesired) {
@@ -845,19 +899,36 @@ async function restartIfRunning() {
   return true;
 }
 
-async function setDoh(enabled, ip = S.dohIp) {
+async function setDoh(enabled, value = S.dohServers, check = false) {
   if (S.dohBusy || S.base === "starting") return;
-  const changed = S.dohEnabled !== enabled || S.dohIp !== ip;
-  S.dohDraft = null;
-  if (!changed) { renderBody(); return; }
+  const changed = S.dohEnabled !== enabled || S.dohServers !== value;
+  const servers = dpiDohServers(value);
+  if (!servers) { toast(t("backend.dns.badDoh"), "error", 4000); return; }
   S.dohBusy = true;
+  S.dohRejected = null;
+  renderBody();
   try {
-    localStorage.setItem(LS.dohIp, ip);
+    // Test a new list before interrupting an existing working session.
+    if (check && S.vpnMode !== "tun") {
+      const probes = await invoke("dpi_doh_check", { servers });
+      if (!probes.some(p => Number.isFinite(p.Ok)) && S.base === "running") {
+        S.dohRejected = { servers, probes };
+        toast(t("dpi.doh.rejected"), "error", 5000);
+        return;
+      }
+      S.dohProbes = probes;
+    } else if (changed) {
+      S.dohProbes = [];
+    }
+    S.dohDraft = null;
+    if (!changed) return;
+    localStorage.setItem(LS.dohServers, value);
     localStorage.setItem(LS.dohEnabled, String(enabled));
-    S.dohIp = ip;
+    S.dohServers = value;
     S.dohEnabled = enabled;
-    renderBody();
     await queueDpiModeChange(() => S.vpnMode === "tun" || restartIfRunning());
+  } catch (error) {
+    toast(String(error?.message || error), "error", 5000);
   } finally {
     S.dohBusy = false;
     renderBody();
@@ -2167,11 +2238,12 @@ function onChange(e) {
   if (e.target.matches?.("[data-dpi-doh-server]")) {
     if (e.target.value === "custom") {
       S.dohDraft = "";
+      S.dohRejected = null;
       renderBody();
       document.querySelector("[data-dpi-doh-ip]")?.focus();
     } else {
       const preset = DOH_PRESETS.find(p => p.ip === e.target.value);
-      if (preset) setDoh(true, preset.ip);
+      if (preset) setDoh(true, preset.ip, true);
     }
     return;
   }
@@ -2343,9 +2415,7 @@ export async function mountDpiView({ onToast, switchView, ensureElevated: ee } =
   document.addEventListener("submit", (e) => {
     if (!e.target.matches?.("[data-dpi-doh-form]")) return;
     e.preventDefault();
-    const ip = dpiDohIp(S.dohDraft ?? S.dohIp);
-    if (!ip) { toast(t("backend.dns.badDoh"), "error", 4000); return; }
-    setDoh(true, ip);
+    setDoh(true, (S.dohDraft ?? S.dohServers).trim(), true);
   });
   document.addEventListener("keydown", (e) => {
     if (e.key !== "Escape") return;
@@ -2372,10 +2442,12 @@ export async function mountDpiView({ onToast, switchView, ensureElevated: ee } =
     }).catch(() => {});
     // winws2 crashed on its own mid-session — the Rust watchdog reports it immediately.
     tauriListen("dpi:exited", (ev) => onDpiExited(ev?.payload)).catch(() => {});
-    tauriListen("dpi:doh", ({ payload: [generation, failed] }) => {
+    tauriListen("dpi:doh", ({ payload: [generation, failed, index, probes] }) => {
       if (generation !== dpiRuntimeGeneration || S.base !== "running") return;
+      if (failed && !S.dohFailed) toast(t("dpi.doh.failed"), "error", 5000);
       S.dohFailed = failed;
-      if (failed) toast(t("dpi.doh.failed"), "error", 5000);
+      S.dohActive = index;
+      S.dohProbes = probes ?? [];
       renderBody();
     }).catch(() => {});
   }

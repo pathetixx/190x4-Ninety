@@ -1,83 +1,23 @@
 //! Session-scoped DoH for ordinary UDP DNS. No adapter, registry or DNS
 //! policy writes: closing the WinDivert handle restores the original path.
-use crate::{dnscheck, util};
-use std::net::IpAddr;
+use crate::util;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
-use std::time::Duration;
-
 mod divert;
+mod resolver;
 use divert::Driver;
+use resolver::Pool;
+pub(crate) use resolver::Probe;
 
 const MAX_PENDING: usize = 64;
-const MEDIA: &str = "application/dns-message";
 
-fn unavailable() -> String {
-    util::i18n_error("dpi.doh.failed")
+fn driver_error() -> String {
+    util::i18n_error("dpi.doh.driver")
 }
 
-#[derive(Clone)]
-struct Resolver {
-    client: reqwest::Client,
-    url: reqwest::Url,
-}
-
-impl Resolver {
-    async fn prepare(ip: IpAddr) -> Option<Self> {
-        // A literal IP avoids recursively intercepting our own bootstrap.
-        if dnscheck::is_impossible_resolver_ip(ip) {
-            return None;
-        }
-        let authority = match ip {
-            IpAddr::V4(v) => v.to_string(),
-            IpAddr::V6(v) => format!("[{v}]"),
-        };
-        let resolver = Self {
-            url: format!("https://{authority}/dns-query").parse().ok()?,
-            client: util::direct_client_builder()
-                .redirect(reqwest::redirect::Policy::none())
-                .timeout(Duration::from_secs(3))
-                .build()
-                .ok()?,
-        };
-        // Test the same transport before capturing the first system query.
-        let query = dnscheck::build_dns_query("example.com").ok()?;
-        let answer = resolver.exchange(&query).await?;
-        dnscheck::validate_dns_response(&answer, &query).ok()?;
-        Some(resolver)
-    }
-
-    async fn exchange(&self, query: &[u8]) -> Option<Vec<u8>> {
-        let response = self
-            .client
-            .post(self.url.clone())
-            .header("Accept", MEDIA)
-            .header("Content-Type", MEDIA)
-            .body(query.to_vec())
-            .send()
-            .await
-            .ok()?;
-        if !response.status().is_success()
-            || !response
-                .headers()
-                .get("content-type")?
-                .to_str()
-                .ok()?
-                .split(';')
-                .next()?
-                .trim()
-                .eq_ignore_ascii_case(MEDIA)
-        {
-            return None;
-        }
-        let bytes = util::read_response_capped(response, 65535, "DoH")
-            .await
-            .ok()?;
-        // Negative replies (including NXDOMAIN) are valid for real traffic.
-        dnscheck::matches_question(&bytes, query).ok()?;
-        Some(bytes)
-    }
+pub(super) async fn check(urls: Vec<String>) -> Result<Vec<Probe>, String> {
+    Ok(Pool::probe(urls).await?.status().1)
 }
 
 // Offset of the UDP header for simple IPv4/IPv6 datagrams. Pass IP options,
@@ -180,12 +120,15 @@ pub(super) struct Session {
     driver: Arc<Driver>,
     reader: Option<std::thread::JoinHandle<()>>,
     unhealthy: Arc<AtomicBool>,
+    pool: Arc<Pool>,
 }
 
 impl Session {
-    pub(super) async fn start(bin: &Path, ip: IpAddr) -> Result<Self, String> {
-        let resolver = Resolver::prepare(ip).await.ok_or_else(unavailable)?;
-        let driver = Arc::new(Driver::open(bin).ok_or_else(unavailable)?);
+    pub(super) async fn start(bin: &Path, urls: Vec<String>) -> Result<Self, String> {
+        let pool = Arc::new(Pool::probe(urls).await?);
+        pool.ensure_available()?;
+        let resolver = pool.clone();
+        let driver = Arc::new(Driver::open(bin).ok_or_else(driver_error)?);
         let unhealthy = Arc::new(AtomicBool::new(false));
         let runtime = tokio::runtime::Handle::current();
         let capture = driver.clone();
@@ -232,17 +175,20 @@ impl Session {
                 }
                 // Dropping the JoinSet cancels outstanding HTTPS requests.
             })
-            .map_err(|_| unavailable())?;
+            .map_err(|_| driver_error())?;
         Ok(Self {
+            pool,
             driver,
             reader: Some(reader),
             unhealthy,
         })
     }
 
-    pub(super) fn unhealthy(&self) -> bool {
-        self.unhealthy.load(Ordering::Relaxed)
-            || self.reader.as_ref().is_some_and(|r| r.is_finished())
+    pub(super) fn status(&self) -> (bool, usize, Vec<Probe>) {
+        let (active, probes) = self.pool.status();
+        let failed = self.unhealthy.load(Ordering::Relaxed)
+            || self.reader.as_ref().is_some_and(|r| r.is_finished());
+        (failed, active, probes)
     }
 }
 
@@ -259,6 +205,7 @@ impl Drop for Session {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::dnscheck;
 
     fn datagram(v6: bool, q: &[u8]) -> Vec<u8> {
         let udp = if v6 { 40 } else { 20 };

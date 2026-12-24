@@ -188,12 +188,30 @@ export function normalizeIp(v) {
   return `${canonical}/${cidr}`;
 }
 
+// Windows names can contain spaces and commas. Keep quoted commas intact.
+export function splitRuleInput(type, raw) {
+  if (type !== "process") return raw.split(/[\s,]+/).filter(Boolean);
+  const values = [];
+  let start = 0, quoted = false;
+  for (let i = 0; i <= raw.length; i++) {
+    if (raw[i] === '"') quoted = !quoted;
+    if (i === raw.length || (!quoted && raw[i] === ",")) {
+      const value = raw.slice(start, i).trim();
+      if (value) values.push(normalizeProcess(value) || value);
+      start = i + 1;
+    }
+  }
+  return values;
+}
+
 // Process: the executable file name. Strip the path, add .exe if forgotten.
 export function normalizeProcess(v) {
   let s = String(v || "").trim();
-  if (!s) return "";
+  if (s.startsWith('"') && s.endsWith('"')) s = s.slice(1, -1).trim();
+  if (!s || s.includes('"')) return "";
   s = s.replace(/[\\/]+$/, "");
   s = s.split(/[\\/]/).pop(); // C:\…\Telegram.exe → Telegram.exe
+  if (!s) return "";
   if (!/\.exe$/i.test(s)) s += ".exe";
   return s;
 }

@@ -229,6 +229,12 @@ export const fr = {
     sub: "Déblocage intégré pour les services qui ne s’ouvrent pas en direct. Fonctionne en parallèle du VPN.",
 
     doh: {
+      hint: "Jusqu’à 6 IP, domaines ou URL HTTPS séparés par des virgules. Les serveurs de secours sont essayés dans l’ordre.",
+      active: "Actif",
+      dns: "Échec de la requête DNS. Vérifiez le nom du serveur.",
+      tls: "Échec TLS. Vérifiez que l’adresse correspond au certificat du serveur.",
+      driver: "Impossible de capturer le DNS avec WinDivert. Vérifiez le pilote et les droits administrateur.",
+      rejected: "Aucun serveur disponible. Les anciens réglages sont conservés.",
       title: "DNS sécurisé (DoH)",
       desc: "Envoyer les requêtes DNS classiques (UDP/53) via HTTPS pendant le contournement. Les paramètres Windows restent inchangés.",
       server: "Serveur DNS",
@@ -1178,6 +1184,7 @@ export const fr = {
     fieldApp: "Application",
     pickRunning: "Choisir parmi les actives",
     enterManual: "Saisir le nom manuellement",
+    browseExe: "Choisir un .exe",
     pickerTitle: "Applis actives avec activité réseau",
     refresh: "Actualiser",
     pickerLoading: "Lecture de la liste des applis…",

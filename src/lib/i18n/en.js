@@ -225,6 +225,12 @@ export const en = {
     sub: "Built-in unblocking for services that won't open directly. Runs alongside the VPN.",
 
     doh: {
+      hint: "Enter up to 6 IPs, domains or HTTPS URLs separated by commas. Backups are tried in order.",
+      active: "Active",
+      dns: "DNS lookup failed. Check the server name.",
+      tls: "TLS failed. Check that the address matches the server certificate.",
+      driver: "Could not start DNS capture with WinDivert. Check the driver and administrator permissions.",
+      rejected: "No server responded. Previous settings kept.",
       title: "Secure DNS (DoH)",
       desc: "Send regular DNS queries (UDP/53) over HTTPS while bypass is active. Windows settings stay unchanged.",
       server: "DNS server",
@@ -1170,6 +1176,7 @@ export const en = {
     fieldApp: "Application",
     pickRunning: "Pick from running",
     enterManual: "Enter the name manually",
+    browseExe: "Choose .exe",
     pickerTitle: "Running apps with network activity",
     refresh: "Refresh",
     pickerLoading: "Reading the app list…",

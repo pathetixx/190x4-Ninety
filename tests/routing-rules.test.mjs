@@ -1,9 +1,21 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
-  isValidValue, normalizeIp, normalizeRuleName, normalizeTarget, normalizeValue, regionRules, sameRuleExceptName, sanitizeRule,
+  isValidValue, normalizeIp, normalizeRuleName, normalizeTarget, normalizeValue, regionRules, sameRuleExceptName, sanitizeRule, splitRuleInput,
   buildRulesExport, parseRulesImport, mergeImportedRules, RULES_FILE_TYPE, RULES_FILE_VERSION, RULES_IMPORT_MAX,
 } from "/lib/routing-rules.js";
+
+test("manual app rules preserve spaces, quoted paths and quoted commas", () => {
+  for (const raw of ["Plan B Terraform.exe", '"Plan B Terraform.exe"', '"C:\\Program Files\\Plan B Terraform.exe"', "Plan B Terraform"]) {
+    assert.deepEqual(splitRuleInput("process", raw), ["Plan B Terraform.exe"]);
+  }
+  const values = splitRuleInput("process", 'Game A.exe, "Game, B.exe", Game A, Мой браузер');
+  assert.deepEqual(sanitizeRule({ type: "process", values }).rule.values,
+    ["Game A.exe", "Game, B.exe", "Мой браузер.exe"]);
+  assert.equal(isValidValue("process", '"Broken.exe'), false);
+  assert.deepEqual(splitRuleInput("domain", "a.org b.org,c.org"), ["a.org", "b.org", "c.org"]);
+  assert.deepEqual(splitRuleInput("ip", "1.1.1.1 8.8.8.8"), ["1.1.1.1", "8.8.8.8"]);
+});
 
 test("routing rules: IPv6 validation accepts real addresses only", () => {
   assert.equal(normalizeIp("2001:db8::1"), "2001:db8::1/128");
