@@ -269,7 +269,7 @@ fn reap_unexpected_exit(state: &DpiState, expected: Option<u64>) -> Option<DpiEx
 fn spawn_dpi_exit_watcher(app: AppHandle, session: u64) {
     tauri::async_runtime::spawn(async move {
         #[cfg(windows)]
-        let mut dns_failed = false;
+        let mut dns_status = None;
         loop {
             tokio::time::sleep(DPI_EXIT_POLL).await;
             let exited = {
@@ -279,14 +279,12 @@ fn spawn_dpi_exit_watcher(app: AppHandle, session: u64) {
                 }
                 #[cfg(windows)]
                 {
-                    let failed = state
-                        .doh
-                        .lock_recover()
-                        .as_ref()
-                        .is_some_and(doh::Session::unhealthy);
-                    if failed != dns_failed {
-                        dns_failed = failed;
-                        let _ = app.emit("dpi:doh", (session, failed));
+                    let status = state.doh.lock_recover().as_ref().map(doh::Session::status);
+                    if status != dns_status {
+                        if let Some((failed, active, probes)) = &status {
+                            let _ = app.emit("dpi:doh", (session, failed, active, probes));
+                        }
+                        dns_status = status;
                     }
                 }
                 reap_unexpected_exit(&state, Some(session))
@@ -2207,6 +2205,20 @@ pub async fn dpi_custom_export_file(
     .map_err(|e| format!("strategy export did not finish: {e}"))?
 }
 
+/// Probe candidate servers without changing the running capture or adapter settings.
+#[tauri::command]
+pub async fn dpi_doh_check(servers: Vec<String>) -> Result<Vec<Result<u64, &'static str>>, String> {
+    #[cfg(windows)]
+    {
+        doh::check(servers).await
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = servers;
+        Err(crate::util::i18n_error("dpi.doh.failed"))
+    }
+}
+
 /// Starts winws2 with the selected strategy. game_filter: "off"|"tcpudp";
 /// ipset — the bypass scope: "any" (all domains) | "auto" (only those
 /// that winws2 itself detected as blocked) | "loaded" (IPs from ipset-all) |
@@ -2225,10 +2237,10 @@ pub async fn dpi_start(
     youtube_ws: Option<String>,
     monkey: bool,
     logs_disabled: Option<bool>,
-    doh_ip: Option<IpAddr>,
+    doh_servers: Option<Vec<String>>,
 ) -> Result<u64, String> {
     #[cfg(not(windows))]
-    if doh_ip.is_some() {
+    if doh_servers.is_some() {
         return Err(crate::util::i18n_error("dpi.doh.failed"));
     }
     let logs_disabled = logs_disabled.unwrap_or(false);
@@ -2431,9 +2443,9 @@ pub async fn dpi_start(
         }
     }
     #[cfg(windows)]
-    if let Some(ip) = doh_ip {
+    if let Some(servers) = doh_servers {
         let result = tokio::select! {
-            result = doh::Session::start(&bin, ip) => result,
+            result = doh::Session::start(&bin, servers) => result,
             _ = wait_dpi_cancelled(&state, generation) => return Err(crate::util::i18n_error("backend.dpi.cancelled")),
         };
         let session = match result {

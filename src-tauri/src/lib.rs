@@ -1526,6 +1526,7 @@ pub fn run() {
             dpi::dpi_domains_count,
             dpi::dpi_fake_payloads,
             dpi::dpi_set_active_fake,
+            dpi::dpi_doh_check,
             dpi::dpi_start,
             dpi::dpi_stop,
             dpi::dpi_running,

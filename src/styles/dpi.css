@@ -538,7 +538,18 @@
 /* ═══════════════════════════════════════════
    UDP FAKE PAYLOADS + DISCORD CACHE
 ═══════════════════════════════════════════ */
-.dpi-doh-url { overflow-wrap: anywhere; }
+.dpi-doh-result {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 2px 8px;
+  overflow-wrap: anywhere;
+  padding-block: 3px;
+}
+.dpi-doh-result bdi { font-family: var(--font-mono); }
+.dpi-doh-result[data-active="true"] span { color: var(--text-hi); font-weight: 600; }
+.dpi-doh-result[data-failed="true"] span { color: var(--warn); }
+.dpi-doh-custom input { padding-inline-end: 10px; }
 .dpi-doh-custom {
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto;

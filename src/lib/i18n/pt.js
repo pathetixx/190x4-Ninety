@@ -229,6 +229,12 @@ export const pt = {
     sub: "Desbloqueio integrado para serviços que não abrem diretamente. Funciona em paralelo com a VPN.",
 
     doh: {
+      hint: "Até 6 IPs, domínios ou URLs HTTPS separados por vírgulas. Os servidores de reserva são testados em ordem.",
+      active: "Ativo",
+      dns: "Falha na consulta DNS. Verifique o nome do servidor.",
+      tls: "Falha de TLS. Verifique se o endereço corresponde ao certificado do servidor.",
+      driver: "Não foi possível iniciar a captura DNS com WinDivert. Verifique o driver e as permissões de administrador.",
+      rejected: "Nenhum servidor disponível. As configurações anteriores foram mantidas.",
       title: "DNS seguro (DoH)",
       desc: "Enviar consultas DNS comuns (UDP/53) por HTTPS durante o contorno. As configurações do Windows permanecem inalteradas.",
       server: "Servidor DNS",
@@ -1178,6 +1184,7 @@ export const pt = {
     fieldApp: "Aplicação",
     pickRunning: "Escolher entre as em execução",
     enterManual: "Introduzir o nome manualmente",
+    browseExe: "Escolher .exe",
     pickerTitle: "Apps em execução com atividade de rede",
     refresh: "Atualizar",
     pickerLoading: "A ler a lista de apps…",

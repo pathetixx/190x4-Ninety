@@ -229,6 +229,12 @@ export const it = {
     sub: "Sblocco integrato per i servizi che non si aprono direttamente. Funziona insieme alla VPN.",
 
     doh: {
+      hint: "Fino a 6 IP, domini o URL HTTPS separati da virgole. I server di riserva vengono provati in ordine.",
+      active: "Attivo",
+      dns: "Richiesta DNS non riuscita. Controlla il nome del server.",
+      tls: "Errore TLS. Verifica che l’indirizzo corrisponda al certificato del server.",
+      driver: "Impossibile acquisire il DNS con WinDivert. Controlla il driver e i permessi di amministratore.",
+      rejected: "Nessun server disponibile. Impostazioni precedenti mantenute.",
       title: "DNS sicuro (DoH)",
       desc: "Invia le richieste DNS standard (UDP/53) tramite HTTPS durante l’aggiramento. Le impostazioni di Windows restano invariate.",
       server: "Server DNS",
@@ -1178,6 +1184,7 @@ export const it = {
     fieldApp: "Applicazione",
     pickRunning: "Scegli tra quelle in esecuzione",
     enterManual: "Inserisci il nome manualmente",
+    browseExe: "Scegli .exe",
     pickerTitle: "App in esecuzione con attività di rete",
     refresh: "Aggiorna",
     pickerLoading: "Lettura dell’elenco delle app…",

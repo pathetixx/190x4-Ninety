@@ -221,6 +221,12 @@ export const ko = {
     sub: "직접 열리지 않는 서비스를 위한 내장 차단 해제. VPN과 함께 동작합니다.",
 
     doh: {
+      hint: "IP, 도메인 또는 HTTPS URL을 쉼표로 구분하여 최대 6개까지 입력하세요. 예비 서버는 순서대로 시도합니다.",
+      active: "사용 중",
+      dns: "DNS 조회 실패. 서버 이름을 확인하세요.",
+      tls: "TLS 오류. 주소와 서버 인증서가 일치하는지 확인하세요.",
+      driver: "WinDivert로 DNS 캡처를 시작할 수 없습니다. 드라이버와 관리자 권한을 확인하세요.",
+      rejected: "사용 가능한 서버가 없어 이전 설정을 유지합니다.",
       title: "보안 DNS (DoH)",
       desc: "우회 중에 일반 DNS 쿼리(UDP/53)를 HTTPS로 보냅니다. Windows 설정은 바뀌지 않습니다.",
       server: "DNS 서버",
@@ -1162,6 +1168,7 @@ export const ko = {
     fieldApp: "애플리케이션",
     pickRunning: "실행 중에서 선택",
     enterManual: "이름 직접 입력",
+    browseExe: ".exe 선택",
     pickerTitle: "네트워크 활동이 있는 실행 중인 앱",
     refresh: "새로고침",
     pickerLoading: "앱 목록을 읽는 중…",

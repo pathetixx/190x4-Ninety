@@ -225,6 +225,12 @@ export const tr = {
     sub: "Doğrudan açılmayan hizmetler için yerleşik engel kaldırma. VPN ile birlikte çalışır.",
 
     doh: {
+      hint: "Virgülle ayrılmış en fazla 6 IP, alan adı veya HTTPS adresi girin. Yedek sunucular sırayla denenir.",
+      active: "Etkin",
+      dns: "DNS sorgusu başarısız. Sunucu adını kontrol edin.",
+      tls: "TLS hatası. Adresin sunucu sertifikasıyla eşleştiğini kontrol edin.",
+      driver: "WinDivert ile DNS yakalama başlatılamadı. Sürücüyü ve yönetici izinlerini kontrol edin.",
+      rejected: "Sunuculara ulaşılamıyor. Önceki ayarlar korundu.",
       title: "Güvenli DNS (DoH)",
       desc: "Engel aşma etkinken normal DNS sorgularını (UDP/53) HTTPS üzerinden gönder. Windows ayarları değişmez.",
       server: "DNS sunucusu",
@@ -1170,6 +1176,7 @@ export const tr = {
     fieldApp: "Uygulama",
     pickRunning: "Çalışanlardan seç",
     enterManual: "Adı elle gir",
+    browseExe: ".exe seç",
     pickerTitle: "Ağ etkinliği olan çalışan uygulamalar",
     refresh: "Yenile",
     pickerLoading: "Uygulama listesi okunuyor…",

@@ -225,6 +225,12 @@ export const de = {
     sub: "Integrierte Entsperrung für Dienste, die sich nicht direkt öffnen lassen. Läuft parallel zum VPN.",
 
     doh: {
+      hint: "Bis zu 6 IPs, Domains oder HTTPS-URLs durch Kommas trennen. Ersatzserver werden der Reihe nach versucht.",
+      active: "Aktiv",
+      dns: "DNS-Abfrage fehlgeschlagen. Servernamen prüfen.",
+      tls: "TLS-Fehler. Passt die Adresse zum Serverzertifikat?",
+      driver: "DNS-Erfassung mit WinDivert fehlgeschlagen. Treiber und Administratorrechte prüfen.",
+      rejected: "Kein Server erreichbar. Bisherige Einstellungen bleiben erhalten.",
       title: "Sicheres DNS (DoH)",
       desc: "Bei aktiver Umgehung normale DNS-Anfragen (UDP/53) über HTTPS senden. Die Windows-Einstellungen bleiben unverändert.",
       server: "DNS-Server",
@@ -1170,6 +1176,7 @@ export const de = {
     fieldApp: "Anwendung",
     pickRunning: "Aus laufenden wählen",
     enterManual: "Namen von Hand eingeben",
+    browseExe: ".exe auswählen",
     pickerTitle: "Laufende Apps mit Netzwerkaktivität",
     refresh: "Aktualisieren",
     pickerLoading: "Lese App-Liste…",

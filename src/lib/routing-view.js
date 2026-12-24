@@ -12,7 +12,7 @@
 
 import { loadOptions, getOptionsSnapshot, updateOption } from "/lib/options.js";
 import {
-  newRule, normalizeValue, isValidValue, sanitizeRule, regionRules,
+  newRule, normalizeValue, isValidValue, sanitizeRule, regionRules, splitRuleInput,
   normalizeRuleName, clampRuleName, sameRuleExceptName, RULE_NAME_MAX,
   buildRulesExport, parseRulesImport, mergeImportedRules,
 } from "/lib/routing-rules.js";
@@ -687,11 +687,15 @@ export function mountRoutingRules(rootEl, opts = {}) {
     const commitEntry = () => {
       const raw = entry.value.trim();
       if (!raw) return;
-      raw.split(/[\s,]+/).filter(Boolean).forEach((tok) => { if (!draft.values.includes(tok)) draft.values.push(tok); });
+      for (const tok of splitRuleInput(type, raw)) {
+        if (!draft.values.includes(tok)) draft.values.push(tok);
+      }
       entry.value = ""; repaint(); updatePreview(); updateSave();
     };
     entry.addEventListener("keydown", (e) => {
-      if (e.key === "Enter" || e.key === ",") { e.preventDefault(); commitEntry(); }
+      if (e.isComposing) return;
+      const inQuotes = type === "process" && (entry.value.slice(0, entry.selectionStart).match(/"/g)?.length || 0) % 2;
+      if (e.key === "Enter" || (e.key === "," && !inQuotes)) { e.preventDefault(); commitEntry(); }
       else if (e.key === "Backspace" && !entry.value && draft.values.length) { draft.values.pop(); repaint(); updatePreview(); updateSave(); }
     });
     entry.addEventListener("blur", commitEntry);
@@ -859,6 +863,28 @@ export function mountRoutingRules(rootEl, opts = {}) {
     bMan.addEventListener("click", () => { procMode = "manual"; sync(); renderProcArea(); });
     sync();
     sw.appendChild(bPick); sw.appendChild(bMan);
+    const browse = el("button", "rr-pickbtn", esc(t("rr.browseExe")));
+    browse.type = "button";
+    const file = el("input");
+    file.type = "file";
+    file.accept = ".exe";
+    file.multiple = true;
+    file.hidden = true;
+    browse.addEventListener("click", () => file.click());
+    file.addEventListener("change", () => {
+      if (!sw.isConnected) return;
+      const names = Array.from(file.files, (item) => item.name).filter(name => /\.exe$/i.test(name));
+      file.value = "";
+      if (!names.length) return;
+      for (const name of names) {
+        if (!draft.values.includes(name)) draft.values.push(name);
+      }
+      procMode = "manual";
+      sync();
+      renderProcArea();
+      updateSave();
+    });
+    sw.append(browse, file);
     f.appendChild(sw);
     const area = el("div"); area.id = "rr-procarea"; f.appendChild(area);
     queueMicrotask(renderProcArea);

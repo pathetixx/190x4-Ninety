@@ -41,6 +41,8 @@ Custom rules can match:
 
 For a whole domain zone use a leading dot, for example `.ru` with the **Subdomains** match.
 
+For **Application**, choose a running process, select one or more `.exe` files, or enter a name or path manually. Press Enter or Tab to add it. Spaces are preserved. Separate multiple names with commas and put double quotes around any name containing a comma. Only the executable name is saved, so the rule also matches other copies with that name.
+
 A rule can have an optional name of up to 64 characters. It is shown as the row title in the list and only helps tell rules apart: it does not affect matching or priority, and renaming a rule does not reconnect.
 
 Lists are downloaded through the tunnel and refreshed every 5 days. A list that cannot be downloaded does not stop the connection: its rules match nothing until the download succeeds, which is retried within minutes.
