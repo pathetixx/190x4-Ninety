@@ -6,6 +6,24 @@ Every release, newest first — the same notes the app shows in its update windo
 
 Все релизы, свежие сверху — те же заметки, что приложение показывает в окне обновления.
 
+## v0.28.0 — 2026-12-24
+
+## English
+
+- In DPI Bypass, you can now enter up to six Secure DNS servers as a comma-separated list of domain names, HTTPS URLs or IP addresses.
+- Ninety checks each server, shows its response time and automatically switches to the next available server in your list if the active one fails.
+- Startup messages now distinguish DNS and TLS errors from driver problems.
+- Application routing rules now keep names with spaces intact, with or without double quotes.
+- You can paste a full path or select multiple .exe files in File Explorer, and Ninety saves only the executable names.
+
+## Русский
+
+- В разделе «DPI-обход» теперь можно указать до шести серверов защищённого DNS через запятую, используя доменные имена, HTTPS-ссылки или IP-адреса.
+- Ninety проверяет каждый сервер, показывает время ответа и при сбое автоматически переключается на следующий доступный сервер из списка.
+- Сообщения при запуске теперь помогают отличить ошибки DNS и TLS от проблем с драйвером.
+- В правилах маршрутизации имена приложений с пробелами теперь сохраняются целиком, даже если ввести их без кавычек.
+- Можно вставить полный путь или выбрать несколько файлов .exe в Проводнике, а Ninety сохранит только имена файлов.
+
 ## v0.27.0 — 2026-12-22
 
 ## English
