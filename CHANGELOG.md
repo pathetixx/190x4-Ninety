@@ -6,6 +6,24 @@ Every release, newest first — the same notes the app shows in its update windo
 
 Все релизы, свежие сверху — те же заметки, что приложение показывает в окне обновления.
 
+## v0.29.0 — 2026-12-26
+
+## English
+
+- Secure DNS (DoH) now works on its own, without DPI Bypass, a VPN or a proxy connection.
+- You can choose a server before turning on Secure DNS.
+- The Secure DNS panel shows the active server and the total number of queries answered this session.
+- Changing the bypass strategy or turning off DPI Bypass keeps Secure DNS running and preserves the counter.
+- Ninety remembers whether Secure DNS was on, pauses it in TUN mode and resumes it when you leave TUN.
+
+## Русский
+
+- Защищённый DNS (DoH) теперь работает самостоятельно, без DPI-обхода, VPN и подключения к прокси.
+- Сервер можно выбрать до включения защищённого DNS.
+- В разделе защищённого DNS видны активный сервер и общее число обработанных запросов за сеанс.
+- При смене стратегии или выключении DPI-обхода защищённый DNS продолжает работать, а счётчик сохраняется.
+- Ninety запоминает, был ли включён защищённый DNS, приостанавливает его в режиме TUN и возобновляет работу при выходе из TUN.
+
 ## v0.28.0 — 2026-12-24
 
 ## English
