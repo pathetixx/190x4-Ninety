@@ -19,7 +19,10 @@ use zeroize::Zeroizing;
 
 use crate::util::MutexExt;
 
+mod held;
 mod rekey;
+
+use held::HeldPassphrase;
 
 pub const DPAPI_MAGIC: &[u8] = b"N90DPAPI1";
 pub const PORTABLE_MAGIC: &[u8] = b"N90PORT1";
@@ -31,7 +34,7 @@ const MAX_PASSPHRASE_CHARS: usize = 512;
 const ARGON2_MEMORY_KIB: u32 = 19 * 1024;
 const ARGON2_ITERATIONS: u32 = 3;
 
-static PORTABLE_PASSPHRASE: OnceLock<Mutex<Option<Zeroizing<String>>>> = OnceLock::new();
+static PORTABLE_PASSPHRASE: OnceLock<Mutex<Option<HeldPassphrase>>> = OnceLock::new();
 
 // Reading and writing containers are serialized with changing and removing the password.
 // Re-encryption reads all files, commits them under the new key and only then
@@ -57,7 +60,7 @@ pub(crate) fn secret_io_guard() -> Result<std::sync::MutexGuard<'static, ()>, St
     Ok(guard)
 }
 
-fn passphrase_slot() -> &'static Mutex<Option<Zeroizing<String>>> {
+fn passphrase_slot() -> &'static Mutex<Option<HeldPassphrase>> {
     PORTABLE_PASSPHRASE.get_or_init(|| Mutex::new(None))
 }
 
@@ -65,9 +68,14 @@ fn current_passphrase() -> Result<Option<Zeroizing<String>>, String> {
     let guard = passphrase_slot()
         .lock()
         .map_err(|_| "portable password store lock is poisoned".to_string())?;
-    Ok(guard
+    guard.as_ref().map(HeldPassphrase::copy).transpose()
+}
+
+fn passphrase_lock_refused() -> bool {
+    passphrase_slot()
+        .lock_recover()
         .as_ref()
-        .map(|value| Zeroizing::new(value.as_str().to_owned())))
+        .is_some_and(HeldPassphrase::lock_refused)
 }
 
 fn validate_passphrase(passphrase: &str) -> Result<(), String> {
@@ -106,6 +114,9 @@ pub struct PortableSecretStatus {
     pub mode: PortableSecretMode,
     pub passphrase_configured: bool,
     pub locked: bool,
+    /// The password is in use, but Windows did not lock it in memory, so it
+    /// may reach the page file. The UI warns about it.
+    pub passphrase_lock_refused: bool,
 }
 
 /// All containers that go through `seal_for_app`. Backups are also
@@ -300,6 +311,7 @@ pub fn portable_secrets_status() -> Result<PortableSecretStatus, String> {
         },
         passphrase_configured,
         locked,
+        passphrase_lock_refused: passphrase_lock_refused(),
     })
 }
 
@@ -328,7 +340,7 @@ pub fn configure_portable_passphrase(passphrase: String) -> Result<(), String> {
     let mut guard = passphrase_slot()
         .lock()
         .map_err(|_| "portable password store lock is poisoned".to_string())?;
-    *guard = Some(Zeroizing::new(passphrase));
+    *guard = Some(HeldPassphrase::new(Zeroizing::new(passphrase)));
     Ok(())
 }
 

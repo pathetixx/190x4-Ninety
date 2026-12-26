@@ -1,4 +1,16 @@
 import { t } from "/lib/i18n/index.js";
+import { toast } from "/lib/toast.js";
+
+// The password works either way; without the lock Windows may write it to the
+// page file. Returns true if the warning was shown.
+export function warnIfPasswordNotLocked(status) {
+  if (!status?.passphraseLockRefused) return false;
+  toast(t("portable.lockRefusedTitle"), "warn", 9000, {
+    desc: t("portable.lockRefusedDesc"),
+    group: "portable-password-lock",
+  });
+  return true;
+}
 
 export function requestPortablePassword({ message = t("portable.recoveryPrompt"), creating = false } = {}) {
   const dialog = document.createElement("dialog");

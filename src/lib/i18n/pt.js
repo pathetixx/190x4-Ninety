@@ -1880,6 +1880,8 @@ export const pt = {
     passwordMismatch: "As senhas não coincidem",
     unlockFailed: "Senha incorreta. Tente novamente.",
     configured: "Seus dados estão protegidos pela senha.",
+    lockRefusedTitle: "O Windows não conseguiu bloquear a senha na memória",
+    lockRefusedDesc: "A senha continua funcionando, mas o Windows pode gravá-la no arquivo de paginação deste PC enquanto o Ninety estiver aberto.",
     cleared: "Senha removida. Os dados são salvos sem criptografia.",
   },
 };

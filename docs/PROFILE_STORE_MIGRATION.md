@@ -90,6 +90,15 @@ The runtime exposes three portable modes:
 2. **PassphraseEncrypted:** derive an encryption key from a user passphrase with Argon2id and store only a versioned salt/nonce/encrypted envelope; the passphrase is kept only in memory and asked for on every launch;
 3. **Locked:** encrypted envelopes are on disk and no passphrase is in memory; reads and writes fail until the user enters it, so plaintext is never written over encrypted data.
 
+The passphrase kept for the session is stored in its own memory page, locked with
+`VirtualLock` so that Windows does not write it to the page file. When the passphrase
+is changed or removed, the page is wiped, then unlocked and freed; at exit Windows
+reclaims it. If Windows refuses the lock, the passphrase stays in
+ordinary memory for that session and the UI shows a warning; saving continues without
+new prompts. This covers only that long-lived copy. It does not cover the text typed in
+the WebView, the short-lived copies used to derive a key, hibernation, crash dumps or
+decrypted profiles.
+
 Setting a passphrase seals existing plaintext files in one transaction. Removing
 it decrypts every envelope back to plaintext in one transaction before the key
 is dropped. Legacy plaintext is re-sealed on read only when writes are encrypted.

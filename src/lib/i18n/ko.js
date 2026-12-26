@@ -1864,6 +1864,8 @@ export const ko = {
     passwordMismatch: "비밀번호가 일치하지 않습니다",
     unlockFailed: "비밀번호가 틀렸습니다. 다시 시도하세요.",
     configured: "데이터가 비밀번호로 보호되고 있습니다.",
+    lockRefusedTitle: "Windows가 비밀번호를 메모리에 잠그지 못했습니다",
+    lockRefusedDesc: "비밀번호는 계속 사용할 수 있지만, Ninety가 실행되는 동안 Windows가 이 PC의 페이지 파일에 기록할 수 있습니다.",
     cleared: "비밀번호를 제거했습니다. 데이터는 암호화 없이 저장됩니다.",
   },
 };

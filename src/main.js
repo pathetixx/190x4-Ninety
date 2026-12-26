@@ -39,7 +39,7 @@ import { mountSettings } from "/lib/settings-view.js";
 import { pathNeedsRestart } from "/lib/restart-policy.js";
 import { a11ySwitch } from "/lib/switch-a11y.js";
 import { escapeAttr, escapeHtml } from "/lib/esc.js";
-import { requestPortablePassword } from "/lib/portable-password.js";
+import { requestPortablePassword, warnIfPasswordNotLocked } from "/lib/portable-password.js";
 import { openConfirmModal } from "/lib/confirm-modal.js";
 import { usableNodes } from "/lib/node-validation.js";
 import { clearNodeQuarantine, matchCoreOutboundRejection, quarantineNode } from "/lib/node-quarantine.js";
@@ -227,6 +227,9 @@ function maybeAutoLaunchProtectedBrowser() {
 async function unlockPortableSecretsForRecovery() {
   try {
     const status = await invoke("portable_secrets_status");
+    // After a reload the password is already in memory, so the warning the reload
+    // took off the screen is shown again.
+    if (warnIfPasswordNotLocked(status)) return;
     if (!status?.portable || !status.locked) return;
     let message = t("portable.recoveryPrompt");
     for (;;) {
@@ -234,11 +237,13 @@ async function unlockPortableSecretsForRecovery() {
       if (passphrase == null || passphrase === "") return;
       try {
         await invoke("portable_secrets_set_passphrase", { passphrase });
-        return;
       } catch (error) {
         console.warn("portable secret unlock failed", error);
         message = `${t("portable.unlockFailed")}\n\n${t("portable.recoveryPrompt")}`;
+        continue;
       }
+      warnIfPasswordNotLocked(await invoke("portable_secrets_status"));
+      return;
     }
   } catch (error) {
     console.warn("portable secret status failed", error);

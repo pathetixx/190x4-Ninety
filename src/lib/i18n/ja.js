@@ -1864,6 +1864,8 @@ export const ja = {
     passwordMismatch: "パスワードが一致しません",
     unlockFailed: "パスワードが違います。もう一度お試しください。",
     configured: "データはパスワードで保護されています。",
+    lockRefusedTitle: "Windows がパスワードをメモリ内にロックできませんでした",
+    lockRefusedDesc: "パスワードは引き続き使えますが、Ninety の実行中に Windows がこの PC のページファイルに書き込む可能性があります。",
     cleared: "パスワードを削除しました。データは暗号化せずに保存されます。",
   },
 };

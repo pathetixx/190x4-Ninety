@@ -1872,6 +1872,8 @@ export const en = {
     passwordMismatch: "Passwords do not match",
     unlockFailed: "Wrong password. Try again.",
     configured: "Your data is protected by the password.",
+    lockRefusedTitle: "Windows could not lock the password in memory",
+    lockRefusedDesc: "The password still works, but Windows may write it to the page file on this PC while Ninety is running.",
     cleared: "Password removed. Data is saved without encryption.",
   },
 };

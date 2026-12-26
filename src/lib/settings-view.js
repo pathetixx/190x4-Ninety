@@ -15,7 +15,7 @@ import { relativeTime } from "/lib/relative-time.js";
 import { STORAGE_KEYS } from "/lib/storage-policy.js";
 import { a11ySwitchAll } from "/lib/switch-a11y.js";
 import { applyLinkHandlers } from "/lib/link-handlers.js";
-import { requestPortablePassword } from "/lib/portable-password.js";
+import { requestPortablePassword, warnIfPasswordNotLocked } from "/lib/portable-password.js";
 import { openConfirmModal } from "/lib/confirm-modal.js";
 import { DEFAULT_THEME_ID, THEMES, isThemeId } from "/lib/themes.js";
 import { isHighContrast, setHighContrast } from "/lib/contrast.js";
@@ -517,7 +517,9 @@ export function mountSettings(root, opts = {}) {
       // guesses on the spot: only it knows what's left on disk and in memory.
       const refresh = async () => {
         try {
-          sync(await invoke("portable_secrets_status"));
+          const next = await invoke("portable_secrets_status");
+          sync(next);
+          return next;
         } catch {}
       };
       sync(status);
@@ -538,8 +540,9 @@ export function mountSettings(root, opts = {}) {
             location.reload();
             return;
           }
-          await refresh();
+          const next = await refresh();
           toast(t("portable.configured"), "success", 3000);
+          warnIfPasswordNotLocked(next);
         } catch (error) {
           alert(wasLocked ? t("portable.unlockFailed") : (error?.message || String(error)));
         }
