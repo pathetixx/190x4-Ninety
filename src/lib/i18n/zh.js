@@ -1866,6 +1866,8 @@ export const zh = {
     passwordMismatch: "密码不一致",
     unlockFailed: "密码错误，请重试。",
     configured: "你的数据已受密码保护。",
+    lockRefusedTitle: "Windows 无法将密码锁定在内存中",
+    lockRefusedDesc: "密码仍可使用，但 Ninety 运行期间，Windows 可能会将其写入这台电脑的页面文件。",
     cleared: "已移除密码。数据将以不加密的方式保存。",
   },
 };

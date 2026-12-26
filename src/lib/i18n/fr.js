@@ -1882,6 +1882,8 @@ export const fr = {
     passwordMismatch: "Les mots de passe diffèrent",
     unlockFailed: "Mot de passe incorrect. Réessayez.",
     configured: "Vos données sont protégées par le mot de passe.",
+    lockRefusedTitle: "Windows n'a pas pu verrouiller le mot de passe en mémoire",
+    lockRefusedDesc: "Le mot de passe fonctionne toujours, mais Windows peut l'écrire dans le fichier d'échange de ce PC tant que Ninety est ouvert.",
     cleared: "Mot de passe supprimé. Les données sont enregistrées sans chiffrement.",
   },
 };

@@ -1874,6 +1874,8 @@ export const de = {
     passwordMismatch: "Passwörter stimmen nicht überein",
     unlockFailed: "Falsches Passwort. Versuche es noch einmal.",
     configured: "Deine Daten sind mit dem Passwort geschützt.",
+    lockRefusedTitle: "Windows konnte das Passwort nicht im Speicher sperren",
+    lockRefusedDesc: "Das Passwort funktioniert weiterhin, aber Windows kann es in die Auslagerungsdatei dieses PCs schreiben, solange Ninety läuft.",
     cleared: "Passwort entfernt. Daten werden unverschlüsselt gespeichert.",
   },
 };

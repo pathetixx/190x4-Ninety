@@ -97,6 +97,9 @@ windows = { version = "0.101", features = [
     # (job_guard.rs).
     "Win32_System_JobObjects",
     "Win32_System_Ole",
+    # VirtualLock — keeps the portable password out of the page file
+    # (secrets/held.rs).
+    "Win32_System_Memory",
     # GetPerformanceInfo / GlobalMemoryStatusEx — the host pressure sampler
     # (host_pressure.rs).
     "Win32_System_ProcessStatus",

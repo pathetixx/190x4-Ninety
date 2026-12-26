@@ -1890,6 +1890,8 @@ export const pl = {
     passwordMismatch: "Hasła nie są zgodne",
     unlockFailed: "Nieprawidłowe hasło. Spróbuj ponownie.",
     configured: "Dane są chronione hasłem.",
+    lockRefusedTitle: "Windows nie zablokował hasła w pamięci",
+    lockRefusedDesc: "Hasło nadal działa, ale gdy Ninety jest uruchomiony, Windows może zapisać je w pliku stronicowania na tym komputerze.",
     cleared: "Hasło usunięte. Dane są zapisywane bez szyfrowania.",
   },
 };

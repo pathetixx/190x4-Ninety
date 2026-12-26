@@ -1882,6 +1882,8 @@ export const es = {
     passwordMismatch: "Las contraseñas no coinciden",
     unlockFailed: "Contraseña incorrecta. Inténtalo de nuevo.",
     configured: "Tus datos están protegidos con la contraseña.",
+    lockRefusedTitle: "Windows no pudo bloquear la contraseña en la memoria",
+    lockRefusedDesc: "La contraseña sigue funcionando, pero Windows puede escribirla en el archivo de paginación de este PC mientras Ninety esté abierto.",
     cleared: "Contraseña quitada. Los datos se guardan sin cifrar.",
   },
 };

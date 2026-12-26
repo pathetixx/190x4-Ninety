@@ -1874,6 +1874,8 @@ export const tr = {
     passwordMismatch: "Parolalar eşleşmiyor",
     unlockFailed: "Parola yanlış. Tekrar deneyin.",
     configured: "Verileriniz parolayla korunuyor.",
+    lockRefusedTitle: "Windows parolayı bellekte kilitleyemedi",
+    lockRefusedDesc: "Parola çalışmaya devam ediyor, ancak Ninety açıkken Windows onu bu bilgisayardaki disk belleği dosyasına yazabilir.",
     cleared: "Parola kaldırıldı. Veriler şifrelenmeden kaydediliyor.",
   },
 };
