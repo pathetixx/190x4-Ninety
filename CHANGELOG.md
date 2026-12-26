@@ -6,6 +6,18 @@ Every release, newest first — the same notes the app shows in its update windo
 
 Все релизы, свежие сверху — те же заметки, что приложение показывает в окне обновления.
 
+## v0.29.1 — 2026-12-26
+
+## English
+
+- In Portable mode, Ninety now locks the session copy of your password in memory to keep it out of the Windows page file.
+- If Windows refuses to lock the memory, Ninety warns you and continues saving encrypted data without asking for the password again.
+
+## Русский
+
+- В портативной версии Ninety теперь закрепляет копию пароля в оперативной памяти на время сеанса, чтобы она не попала в файл подкачки Windows.
+- Если Windows не позволяет закрепить память, Ninety показывает предупреждение и продолжает сохранять данные в зашифрованном виде без повторного запроса пароля.
+
 ## v0.29.0 — 2026-12-26
 
 ## English
