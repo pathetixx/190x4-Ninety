@@ -16,6 +16,23 @@ function harness(initial = false) {
   };
 }
 
+test("cancelled DNS elevation restores the previous resolver and intent", async () => {
+  const h = harness();
+  const values = new Map([["ninety.dpi.dohIp", "1.1.1.1"]]);
+  await persistDpiIntentForRelaunch({
+    ...h.deps,
+    storage: { getItem: k => values.get(k), setItem: (k, v) => values.set(k, v) },
+    servers: "dns.example.org",
+    relaunch: async () => {
+      assert.equal(values.get("ninety.dpi.dohIp"), "dns.example.org");
+      assert.equal(h.enabled(), true);
+      return false;
+    },
+  });
+  assert.equal(values.get("ninety.dpi.dohIp"), "1.1.1.1");
+  assert.equal(h.enabled(), false);
+});
+
 test("намерение включить DPI записывается и бэкапится до UAC-relaunch", async () => {
   const h = harness(false);
   const started = await persistDpiIntentForRelaunch({

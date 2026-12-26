@@ -21,7 +21,8 @@ const events = {};
 let generation = 0;
 let probeResults = null;
 let startError = null;
-const checks = [];
+let stopError = null;
+let session = null;
 globalThis.window = {
   __TAURI__: {
     core: { invoke: async (cmd, params) => {
@@ -30,14 +31,25 @@ globalThis.window = {
       if (cmd === "dpi_versions") return { app: "1.0", engine: "winws2", strategies: "1" };
       if (cmd === "dpi_hosts_status") return { applied: false, entries: 0 };
       if (cmd === "dpi_fake_payloads") return { options: [] };
-      if (cmd === "dpi_doh_check") {
-        checks.push(params.servers);
-        return probeResults ?? params.servers.map(() => ({ Ok: 35 }));
+      if (cmd === "dpi_doh_status") return session;
+      if (cmd === "dpi_doh_start") {
+        calls.push(params.servers);
+        if (startError) throw startError;
+        const probes = probeResults ?? params.servers.map(() => ({ Ok: 35 }));
+        const active = probes.findIndex(p => p.Ok != null);
+        if (active < 0) return { Rejected: probes };
+        session = { generation: ++generation, failed: false, active, probes, answered: 0 };
+        return { Running: session };
+      }
+      if (cmd === "dpi_doh_stop") {
+        calls.push("dns-stop");
+        if (stopError) throw stopError;
+        session = null;
       }
       if (cmd === "dpi_start") {
-        calls.push(params.dohServers);
-        if (startError) throw startError;
-        return ++generation;
+        assert.equal("dohServers" in params, false);
+        calls.push("start");
+        return 42;
       }
       if (cmd === "dpi_stop") calls.push("stop");
       return null;
@@ -47,8 +59,9 @@ globalThis.window = {
   dispatchEvent: () => {},
 };
 
-const { mountDpiView, toggleDpi, setDpiVpnMode, prepareDpiVpnMode, dpiDohIp, dpiDohServers } = await import("/lib/dpi-view.js");
-await mountDpiView({ ensureElevated: async () => true });
+const { mountDpiView, autostartDohIfEnabled, toggleDpi, setDpiVpnMode, prepareDpiVpnMode, dpiDohIp, dpiDohServers } = await import("/lib/dpi-view.js");
+let elevated = true;
+await mountDpiView({ ensureElevated: async () => elevated });
 async function fire(type, selector, value) {
   const match = s => s === selector;
   handlers[type]({ target: { closest: match, matches: match, value }, preventDefault() {} });
@@ -72,66 +85,90 @@ test("DoH lists normalize addresses, keep priority and reject malformed entries"
   }
 });
 
-test("DoH is opt-in, follows DPI and stays out of split TUN", async () => {
+test("standalone DNS survives DPI restarts and ignores stale count updates", async () => {
   assert.match(body.innerHTML, /data-dpi-doh\s+aria-labelledby="dpi-doh-label"\s+data-on="false"/);
-  assert.doesNotMatch(body.innerHTML, /data-dpi-doh-server/);
-  await toggleDpi();
-  assert.deepEqual(calls, [null]);
+  assert.match(body.innerHTML, /data-dpi-doh-server/);
+  await fire("change", "[data-dpi-doh-server]", "custom");
+  await fire("input", "[data-dpi-doh-ip]", "dns.wlrus.cfd");
+  await fire("submit", "[data-dpi-doh-form]");
+  assert.equal(storage.get("ninety.dpi.dohIp"), "dns.wlrus.cfd");
+  assert.deepEqual(calls, []);
+  elevated = false;
   await fire("click", "[data-dpi-doh]");
-  assert.deepEqual(calls, [null, "stop", ["https://1.1.1.1/dns-query"]]);
-  assert.equal(storage.get("ninety.dpi.dohEnabled"), "true");
+  assert.deepEqual(calls, []);
+  elevated = true;
+  await fire("click", "[data-dpi-doh]");
+  assert.deepEqual(calls, [["https://dns.wlrus.cfd/dns-query"]]);
+  assert.equal(storage.get("ninety.dpi.dohStandalone"), "true");
+  assert.notEqual(storage.get("ninety.dpi.enabled"), "true");
+  assert.match(body.innerHTML, /Queries answered · 0/);
+  events["dpi:doh"]({ payload: { ...session, answered: 17 } });
+  events["dpi:doh"]({ payload: { ...session, answered: 12 } });
+  events["dpi:doh"]({ payload: { ...session, generation: generation - 1, failed: true } });
+  assert.doesNotMatch(body.innerHTML, /DoH is unavailable/);
+  await toggleDpi();
+  await toggleDpi();
+  assert.deepEqual(calls.slice(1), ["start", "stop"]);
+  assert.match(body.innerHTML, /Queries answered · 17/);
   await fire("change", "[data-dpi-doh-server]", "8.8.8.8");
   assert.deepEqual(calls.at(-1), ["https://8.8.8.8/dns-query"]);
-  events["dpi:doh"]({ payload: [generation - 1, true] });
-  assert.doesNotMatch(body.innerHTML, /DoH is unavailable/);
-  events["dpi:doh"]({ payload: [generation, true] });
+  assert.match(body.innerHTML, /Queries answered · 0/);
+  events["dpi:doh"]({ payload: { ...session, failed: true } });
   assert.match(body.innerHTML, /DoH is unavailable/);
-  events["dpi:doh"]({ payload: [generation, false] });
+  events["dpi:doh"]({ payload: session });
   assert.doesNotMatch(body.innerHTML, /DoH is unavailable/);
 
-  await prepareDpiVpnMode("tun");
-  assert.equal(calls.at(-1), "stop");
+  await toggleDpi();
+  stopError = "stop failed";
+  assert.equal(await prepareDpiVpnMode("tun"), false);
+  stopError = null;
+  assert.equal(await prepareDpiVpnMode("tun"), true);
+  assert.equal(calls.at(-1), "dns-stop");
+  const count = calls.length;
   await setDpiVpnMode("tun");
-  assert.equal(calls.at(-1), null);
-  const count = checks.length;
+  assert.match(body.innerHTML, /data-state="paused"/);
   await fire("change", "[data-dpi-doh-server]", "9.9.9.9");
-  assert.equal(checks.length, count);
+  assert.equal(calls.length, count);
   await setDpiVpnMode("proxy");
-  assert.deepEqual(calls.slice(-2), ["stop", ["https://9.9.9.9/dns-query"]]);
+  assert.deepEqual(calls.slice(count), [["https://9.9.9.9/dns-query"]]);
   await toggleDpi();
-  const stopped = calls.length;
   await fire("change", "[data-dpi-doh-server]", "custom");
-  await fire("input", "[data-dpi-doh-ip]", "2.2.2.2");
+  await fire("input", "[data-dpi-doh-ip]", "dns.wlrus.cfd");
   await fire("submit", "[data-dpi-doh-form]");
-  assert.equal(storage.get("ninety.dpi.dohIp"), "2.2.2.2");
-  assert.equal(calls.length, stopped);
-  await toggleDpi();
-  assert.deepEqual(calls.at(-1), ["https://2.2.2.2/dns-query"]);
+  assert.equal(storage.get("ninety.dpi.dohIp"), "dns.wlrus.cfd");
+  assert.deepEqual(calls.at(-1), ["https://dns.wlrus.cfd/dns-query"]);
   await fire("input", "[data-dpi-doh-ip]", "dns.example.org, 1.1.1.1");
   probeResults = [{ Err: "dpi.doh.tls" }, { Ok: 27 }];
   await fire("submit", "[data-dpi-doh-form]");
   assert.deepEqual(calls.at(-1), ["https://dns.example.org/dns-query", "https://1.1.1.1/dns-query"]);
-  events["dpi:doh"]({ payload: [generation, false, 1, probeResults] });
   assert.match(body.innerHTML, /Active · 27 ms/);
   assert.match(body.innerHTML, /TLS failed/);
-  const before = calls.length;
+  const previous = session;
   probeResults = [{ Err: "dpi.doh.dns" }];
   await fire("input", "[data-dpi-doh-ip]", "other.example.org");
   await fire("submit", "[data-dpi-doh-form]");
-  assert.equal(calls.length, before);
+  assert.equal(session, previous);
   assert.equal(storage.get("ninety.dpi.dohIp"), "dns.example.org, 1.1.1.1");
   assert.match(body.innerHTML, /DNS lookup failed/);
-  await fire("click", "[data-dpi-doh]");
-  assert.deepEqual(calls.slice(-2), ["stop", null]);
-  assert.equal(storage.get("ninety.dpi.dohEnabled"), "false");
+  assert.match(body.innerHTML, /Active · 27 ms/);
+  probeResults = null;
+  session = null;
+  assert.equal(await autostartDohIfEnabled(), true);
+  assert.deepEqual(calls.at(-1), ["https://dns.example.org/dns-query", "https://1.1.1.1/dns-query"]);
+  const restored = session;
+  await autostartDohIfEnabled();
+  assert.equal(session, restored);
   await toggleDpi();
   await fire("click", "[data-dpi-doh]");
-  startError = "[[dpi.doh.tls]]";
-  await toggleDpi();
-  assert.match(body.innerHTML, /TLS failed/);
-  assert.doesNotMatch(body.innerHTML, /ERROR · DRIVER|engine didn't start/);
+  assert.deepEqual(calls.slice(-2), ["start", "dns-stop"]);
+  assert.equal(storage.get("ninety.dpi.dohStandalone"), "false");
+  assert.equal(storage.get("ninety.dpi.enabled"), "true");
+  events["dpi:doh"]({ payload: restored });
+  assert.doesNotMatch(body.innerHTML, /Queries answered/);
   startError = "[[dpi.doh.driver]]";
-  await toggleDpi();
-  assert.match(body.innerHTML, /ERROR · DRIVER/);
+  await fire("click", "[data-dpi-doh]");
   assert.match(body.innerHTML, /DNS capture with WinDivert/);
+  assert.match(body.innerHTML, /Bypass active/);
+  assert.equal(storage.get("ninety.dpi.dohStandalone"), "false");
+  await toggleDpi();
 });

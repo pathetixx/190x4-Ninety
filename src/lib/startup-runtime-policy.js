@@ -9,17 +9,19 @@ export function startupConnectRequested({ setting, lastState }) {
   return false;
 }
 
-export function startupRuntimePlan({ autoconnect, resume, dpiEnabled, mode, tunSplitDiscord }) {
+export function startupRuntimePlan({ autoconnect, resume, dpiEnabled, dohEnabled, mode, tunSplitDiscord }) {
   const vpnWanted = !!autoconnect || !!resume?.vpn;
   const tunWanted = mode === "tun";
   const dpiPaused = tunWanted && !tunSplitDiscord;
   const dpiWanted = !!dpiEnabled && !dpiPaused;
+  const dohWanted = !!dohEnabled && !tunWanted;
   return {
     vpnWanted,
     tunWanted,
     dpiWanted,
+    dohWanted,
     // A paused engine already satisfies the OTA intent. Run the normal
     // readiness check to retire the journal and unlock periodic backups.
-    shouldRun: vpnWanted || dpiWanted || (!!resume?.dpi && dpiPaused),
+    shouldRun: vpnWanted || dpiWanted || dohWanted || (!!resume?.dpi && dpiPaused) || !!resume?.doh,
   };
 }

@@ -46,8 +46,20 @@ test("OTA journal versioned и хранит fingerprint/mode/desired state", () 
   });
   assert.equal(j.schemaVersion, 2);
   assert.equal(j.stage, "runtime_stopped");
-  assert.deepEqual(j.desired, { vpn: true, dpi: true });
+  assert.deepEqual(j.desired, { vpn: true, dpi: true, doh: false });
   assert.equal(j.attempts, 2);
+});
+
+test("DNS-only OTA checks actual capture before retiring its journal", async () => {
+  const j = buildUpdateJournal({ stage: "installing", doh: true });
+  const storage = makeStorage();
+  persistUpdateJournal(j, storage);
+  assert.equal(await updateRecoveryRequired(j, async cmd => {
+    assert.equal(cmd, "dpi_doh_status");
+    return null;
+  }, true), true);
+  assert.equal(resumeRuntimeReady(j, { dohReady: false }, storage), false);
+  assert.equal(resumeRuntimeReady(j, { dohReady: true }, storage), true);
 });
 
 test("OTA journal persistence is verified before runtime shutdown", () => {
