@@ -44,7 +44,7 @@ pub struct DpiState {
     // may still be finishing its current await. This flag lives until the guard's Drop and keeps
     // stop/unload from reporting success before the task has actually finished.
     operation_active: AtomicBool,
-    // Whether the WinDivert kernel driver was loaded in this session (winws started at least once).
+    // Whether the WinDivert kernel driver was loaded in this session.
     // Gate for sc unloading on exit: if DPI was never enabled, there are no services to remove —
     // and an unconditional `sc.exe` on every exit produced a 0xc0000142 error window on
     // PC shutdown (sc.exe can't start in a session that is being torn down). Reset
@@ -61,9 +61,9 @@ pub struct DpiState {
     // only under the child lock: a process exit while the session is live is a crash and
     // the dpi:exited event, while a planned stop resets the session first.
     runtime_session: AtomicU64,
-    // Installed and removed under the child lock. No handle survives its session.
+    // DNS owns its capture independently of winws and auto-tuning.
     #[cfg(windows)]
-    doh: Mutex<Option<doh::Session>>,
+    doh: Mutex<doh::Control>,
     // Counter of VPN node exclusion requests. DNS is awaited outside the data lock, so
     // a request overtaken by a newer one does not write its result.
     endpoint_seq: AtomicU64,
@@ -71,8 +71,6 @@ pub struct DpiState {
 
 impl DpiState {
     fn end_session(&self) -> u64 {
-        #[cfg(windows)]
-        drop(self.doh.lock_recover().take());
         self.runtime_session.swap(0, Ordering::SeqCst)
     }
 }
@@ -268,24 +266,12 @@ fn reap_unexpected_exit(state: &DpiState, expected: Option<u64>) -> Option<DpiEx
 
 fn spawn_dpi_exit_watcher(app: AppHandle, session: u64) {
     tauri::async_runtime::spawn(async move {
-        #[cfg(windows)]
-        let mut dns_status = None;
         loop {
             tokio::time::sleep(DPI_EXIT_POLL).await;
             let exited = {
                 let state = app.state::<DpiState>();
                 if state.runtime_session.load(Ordering::SeqCst) != session {
                     return; // a planned stop or a new session — not our case
-                }
-                #[cfg(windows)]
-                {
-                    let status = state.doh.lock_recover().as_ref().map(doh::Session::status);
-                    if status != dns_status {
-                        if let Some((failed, active, probes)) = &status {
-                            let _ = app.emit("dpi:doh", (session, failed, active, probes));
-                        }
-                        dns_status = status;
-                    }
                 }
                 reap_unexpected_exit(&state, Some(session))
             };
@@ -2205,18 +2191,103 @@ pub async fn dpi_custom_export_file(
     .map_err(|e| format!("strategy export did not finish: {e}"))?
 }
 
-/// Probe candidate servers without changing the running capture or adapter settings.
+#[derive(Clone, PartialEq, Serialize)]
+pub struct DohStatus {
+    generation: u64,
+    failed: bool,
+    active: usize,
+    probes: Vec<Result<u64, &'static str>>,
+    answered: u64,
+}
+
+#[derive(Serialize)]
+pub enum DohStart {
+    Running(DohStatus),
+    Rejected(Vec<Result<u64, &'static str>>),
+}
+
 #[tauri::command]
-pub async fn dpi_doh_check(servers: Vec<String>) -> Result<Vec<Result<u64, &'static str>>, String> {
+pub async fn dpi_doh_status(app: AppHandle) -> Option<DohStatus> {
     #[cfg(windows)]
     {
-        doh::check(servers).await
+        app.state::<DpiState>().doh.lock_recover().status()
     }
     #[cfg(not(windows))]
     {
-        let _ = servers;
+        let _ = app;
+        None
+    }
+}
+
+#[tauri::command]
+pub async fn dpi_doh_start(
+    app: AppHandle,
+    servers: Vec<String>,
+    monkey: bool,
+) -> Result<DohStart, String> {
+    #[cfg(windows)]
+    {
+        if !crate::is_elevated() {
+            return Err(crate::util::i18n_error("dpi.doh.driver"));
+        }
+        let bin = bin_dir(&app, monkey)?;
+        let generation = app.state::<DpiState>().doh.lock_recover().reserve();
+        // Keep the existing capture intact until a replacement has passed its probes.
+        let pool = doh::prepare(servers).await?;
+        let (_, probes) = pool.status();
+        if probes.iter().all(Result::is_err) {
+            return Ok(DohStart::Rejected(probes));
+        }
+        let owner = app.clone();
+        let status = tauri::async_runtime::spawn_blocking(move || {
+            let state = owner.state::<DpiState>();
+            let mut control = state.doh.lock_recover();
+            let first = control.status().is_none();
+            let status = control.install(&bin, generation, pool)?;
+            state.driver_loaded.store(true, Ordering::SeqCst);
+            if first {
+                remember_owned_driver_services(&state, &bin);
+            }
+            Ok::<_, String>(status)
+        })
+        .await
+        .map_err(|_| crate::util::i18n_error("dpi.doh.driver"))??;
+        let mut last = status.clone();
+        tauri::async_runtime::spawn(async move {
+            loop {
+                tokio::time::sleep(Duration::from_secs(1)).await;
+                let Some(next) = dpi_doh_status(app.clone()).await else {
+                    return;
+                };
+                if next.generation != generation {
+                    return;
+                }
+                if next != last {
+                    let _ = app.emit("dpi:doh", &next);
+                    last = next;
+                }
+            }
+        });
+        Ok(DohStart::Running(status))
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (app, servers, monkey);
         Err(crate::util::i18n_error("dpi.doh.failed"))
     }
+}
+
+fn stop_doh(_state: &DpiState) -> Result<(), String> {
+    #[cfg(windows)]
+    _state.doh.lock_recover().stop()?;
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn dpi_doh_stop(app: AppHandle) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || stop_doh(&app.state::<DpiState>()))
+        .await
+        .map_err(|_| crate::util::i18n_error("dpi.doh.driver"))?
 }
 
 /// Starts winws2 with the selected strategy. game_filter: "off"|"tcpudp";
@@ -2237,12 +2308,7 @@ pub async fn dpi_start(
     youtube_ws: Option<String>,
     monkey: bool,
     logs_disabled: Option<bool>,
-    doh_servers: Option<Vec<String>>,
 ) -> Result<u64, String> {
-    #[cfg(not(windows))]
-    if doh_servers.is_some() {
-        return Err(crate::util::i18n_error("dpi.doh.failed"));
-    }
     let logs_disabled = logs_disabled.unwrap_or(false);
     let generation = begin_dpi_operation(&state, "start")?;
     let _operation = DpiOperationGuard {
@@ -2441,25 +2507,6 @@ pub async fn dpi_start(
                 return Err(tail);
             }
         }
-    }
-    #[cfg(windows)]
-    if let Some(servers) = doh_servers {
-        let result = tokio::select! {
-            result = doh::Session::start(&bin, servers) => result,
-            _ = wait_dpi_cancelled(&state, generation) => return Err(crate::util::i18n_error("backend.dpi.cancelled")),
-        };
-        let session = match result {
-            Ok(session) => session,
-            Err(error) => {
-                stop_managed_child(&state, "winws")?;
-                return Err(error);
-            }
-        };
-        let _child = state.child.lock_recover();
-        if state.runtime_session.load(Ordering::SeqCst) != generation {
-            return Err(crate::util::i18n_error("backend.dpi.cancelled"));
-        }
-        *state.doh.lock_recover() = Some(session);
     }
     // Survived the startup window — from here on the exit watcher keeps an eye on it.
     spawn_dpi_exit_watcher(app, generation);
@@ -4954,6 +5001,7 @@ pub async fn dpi_autotest(
 }
 
 pub fn force_cleanup(state: &DpiState) {
+    let _ = stop_doh(state);
     let _ = stop_dpi_runtime(state, "winws");
 }
 
@@ -5033,6 +5081,7 @@ pub fn unload_driver_services(_state: &DpiState) -> Result<(), String> {
 /// \\.\WinDivert is closed BEFORE `sc stop`, so the driver unloads on the first
 /// try. All sc commands share one common three-second deadline.
 pub fn full_unload(state: &DpiState) -> Result<(), String> {
+    stop_doh(state)?;
     stop_dpi_runtime(state, "winws")?;
     unload_driver_services(state)?;
     state.driver_loaded.store(false, Ordering::SeqCst);

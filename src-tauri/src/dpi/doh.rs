@@ -1,14 +1,13 @@
 //! Session-scoped DoH for ordinary UDP DNS. No adapter, registry or DNS
 //! policy writes: closing the WinDivert handle restores the original path.
-use crate::util;
+use crate::util::{self, MutexExt};
 use std::path::Path;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
 mod divert;
 mod resolver;
 use divert::Driver;
 use resolver::Pool;
-pub(crate) use resolver::Probe;
 
 const MAX_PENDING: usize = 64;
 
@@ -16,8 +15,8 @@ fn driver_error() -> String {
     util::i18n_error("dpi.doh.driver")
 }
 
-pub(super) async fn check(urls: Vec<String>) -> Result<Vec<Probe>, String> {
-    Ok(Pool::probe(urls).await?.status().1)
+pub(super) async fn prepare(urls: Vec<String>) -> Result<Pool, String> {
+    Pool::probe(urls).await
 }
 
 // Offset of the UDP header for simple IPv4/IPv6 datagrams. Pass IP options,
@@ -116,23 +115,40 @@ fn reply(packet: &mut Vec<u8>, udp: usize, end: usize, answer: Option<Vec<u8>>) 
     }
 }
 
+struct Traffic {
+    pool: Pool,
+    delivery: Delivery,
+}
+
+#[derive(Default)]
+struct Delivery {
+    unhealthy: AtomicBool,
+    answered: AtomicU64,
+}
+
+impl Delivery {
+    fn record(&self, delivered: bool) {
+        if delivered {
+            self.answered.fetch_add(1, Ordering::Relaxed);
+        }
+        self.unhealthy.store(!delivered, Ordering::Relaxed);
+    }
+}
+
 pub(super) struct Session {
     driver: Arc<Driver>,
     reader: Option<std::thread::JoinHandle<()>>,
-    unhealthy: Arc<AtomicBool>,
-    pool: Arc<Pool>,
+    traffic: Arc<Mutex<Arc<Traffic>>>,
+    generation: u64,
 }
 
 impl Session {
-    pub(super) async fn start(bin: &Path, urls: Vec<String>) -> Result<Self, String> {
-        let pool = Arc::new(Pool::probe(urls).await?);
-        pool.ensure_available()?;
-        let resolver = pool.clone();
+    fn open(bin: &Path, generation: u64, route: Arc<Traffic>) -> Result<Self, String> {
         let driver = Arc::new(Driver::open(bin).ok_or_else(driver_error)?);
-        let unhealthy = Arc::new(AtomicBool::new(false));
+        let traffic = Arc::new(Mutex::new(route));
+        let current = traffic.clone();
         let runtime = tokio::runtime::Handle::current();
         let capture = driver.clone();
-        let failed = unhealthy.clone();
         let reader = std::thread::Builder::new()
             .name("dpi-doh".into())
             .spawn(move || {
@@ -149,25 +165,24 @@ impl Session {
                     };
                     while tasks.try_join_next().is_some() {}
                     let mut data = packet.to_vec();
+                    let route = current.lock_recover().clone();
                     if tasks.len() >= MAX_PENDING {
                         reply(&mut data, udp, end, None);
-                        failed.store(true, Ordering::Relaxed);
+                        route.delivery.record(false);
                         if !capture.send(&mut data, addr, true) {
                             break;
                         }
                         continue;
                     }
                     let sender = Arc::downgrade(&capture);
-                    let status = failed.clone();
-                    let resolver = resolver.clone();
                     tasks.spawn_on(
                         async move {
-                            let answer = resolver.exchange(&data[udp + 8..]).await;
-                            let ok = answer.is_some();
+                            let answer = route.pool.exchange(&data[udp + 8..]).await;
+                            let ok = answer.as_ref().is_some_and(|a| a.len() <= 65535 - udp - 8);
                             reply(&mut data, udp, end, answer);
                             if let Some(sender) = sender.upgrade() {
                                 let sent = sender.send(&mut data, addr, true);
-                                status.store(!sent || !ok, Ordering::Relaxed);
+                                route.delivery.record(sent && ok);
                             }
                         },
                         &runtime,
@@ -177,28 +192,96 @@ impl Session {
             })
             .map_err(|_| driver_error())?;
         Ok(Self {
-            pool,
+            generation,
+            traffic,
             driver,
             reader: Some(reader),
-            unhealthy,
         })
     }
 
-    pub(super) fn status(&self) -> (bool, usize, Vec<Probe>) {
-        let (active, probes) = self.pool.status();
-        let failed = self.unhealthy.load(Ordering::Relaxed)
-            || self.reader.as_ref().is_some_and(|r| r.is_finished());
-        (failed, active, probes)
+    fn finished(&self) -> bool {
+        self.reader.as_ref().is_some_and(|r| r.is_finished())
+    }
+
+    fn shutdown(&mut self) -> Result<(), String> {
+        if self.reader.is_some() && !self.finished() && !self.driver.shutdown() {
+            return Err(driver_error());
+        }
+        if let Some(reader) = self.reader.take() {
+            let _ = reader.join();
+        }
+        Ok(())
+    }
+
+    fn status(&self) -> super::DohStatus {
+        let route = self.traffic.lock_recover();
+        let (active, probes) = route.pool.status();
+        super::DohStatus {
+            generation: self.generation,
+            failed: route.delivery.unhealthy.load(Ordering::Relaxed) || self.finished(),
+            active,
+            probes,
+            answered: route.delivery.answered.load(Ordering::Relaxed),
+        }
+    }
+}
+
+#[derive(Default)]
+pub(super) struct Control {
+    revision: u64,
+    session: Option<Session>,
+}
+
+impl Control {
+    pub(super) fn reserve(&mut self) -> u64 {
+        self.revision += 1;
+        self.revision
+    }
+
+    pub(super) fn stop(&mut self) -> Result<(), String> {
+        self.reserve();
+        if let Some(session) = self.session.as_mut() {
+            session.shutdown()?;
+        }
+        self.session = None;
+        Ok(())
+    }
+
+    pub(super) fn status(&self) -> Option<super::DohStatus> {
+        self.session.as_ref().map(Session::status)
+    }
+
+    pub(super) fn install(
+        &mut self,
+        bin: &Path,
+        generation: u64,
+        pool: Pool,
+    ) -> Result<super::DohStatus, String> {
+        if generation != self.revision {
+            return Err(util::i18n_error("backend.dpi.cancelled"));
+        }
+        pool.ensure_available()?;
+        let route = Arc::new(Traffic {
+            pool,
+            delivery: Delivery::default(),
+        });
+        if let Some(session) = self.session.as_mut().filter(|s| !s.finished()) {
+            // Keep capture continuous. In-flight replies only affect their old counters.
+            *session.traffic.lock_recover() = route;
+            session.generation = generation;
+            return Ok(session.status());
+        }
+        self.session = None;
+        let session = Session::open(bin, generation, route)?;
+        let status = session.status();
+        self.session = Some(session);
+        Ok(status)
     }
 }
 
 impl Drop for Session {
     fn drop(&mut self) {
-        if self.driver.shutdown() {
-            if let Some(reader) = self.reader.take() {
-                let _ = reader.join();
-            }
-        }
+        let _ = self.shutdown();
     }
 }
 
@@ -206,6 +289,27 @@ impl Drop for Session {
 mod tests {
     use super::*;
     use crate::dnscheck;
+
+    #[test]
+    fn only_delivered_resolver_answers_count_and_success_clears_the_error() {
+        let delivery = Delivery::default();
+        delivery.record(true);
+        delivery.record(false);
+        assert!(delivery.unhealthy.load(Ordering::Relaxed));
+        assert_eq!(delivery.answered.load(Ordering::Relaxed), 1);
+        delivery.record(true);
+        assert!(!delivery.unhealthy.load(Ordering::Relaxed));
+        assert_eq!(delivery.answered.load(Ordering::Relaxed), 2);
+    }
+
+    #[test]
+    fn stopping_dns_invalidates_a_pending_start() {
+        let mut control = Control::default();
+        let pending = control.reserve();
+        control.stop().unwrap();
+        assert_ne!(control.revision, pending);
+        assert!(control.status().is_none());
+    }
 
     fn datagram(v6: bool, q: &[u8]) -> Vec<u8> {
         let udp = if v6 { 40 } else { 20 };

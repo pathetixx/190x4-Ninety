@@ -56,7 +56,7 @@ import {
   createSourceSwitchController,
   sameSourceRef,
 } from "/lib/source-activation.js";
-import { mountDpiView, prepareDpiVpnMode, setDpiVpnMode, excludeVpnNode, clearVpnNodeExclusion, autostartDpiIfEnabled, rerenderDpiView, onDpiViewEnter, setVpnNodesProvider } from "/lib/dpi-view.js";
+import { mountDpiView, prepareDpiVpnMode, setDpiVpnMode, excludeVpnNode, clearVpnNodeExclusion, autostartDpiIfEnabled, autostartDohIfEnabled, resetDohRuntime, disableDoh, rerenderDpiView, onDpiViewEnter, setVpnNodesProvider } from "/lib/dpi-view.js";
 import { configureLogsRuntime, mountLogsView, onLogsViewEnter, onLogsViewLeave, rerenderLogsView } from "/lib/logs-view.js";
 import { initTray, syncTrayMenu } from "/lib/tray.js";
 import { startClashStream, stopClashStream, formatRate } from "/lib/clash-stream.js";
@@ -411,6 +411,7 @@ async function changeMode(requested, { auto = false, reconnect = true } = {}) {
       policyMode: ordinaryPolicyMode,
     });
     if (!barrierReady) {
+      if (requested === "tun") await setDpiVpnMode(prevMode);
       toast(t("privacyToast.guardLost"), "error", 0, { group: "privacy-guard" });
       return false;
     }
@@ -498,21 +499,24 @@ async function ensureElevatedForTun({ connect = vpnSessionActive() } = {}) {
 // DPI bypass: winws2 loads the WinDivert kernel driver → admin rights are needed. The same
 // scheme as for TUN, but without a mode change: already elevated → continue; otherwise
 // a restart with UAC (the current process will die, we return false).
-async function ensureElevatedForDpi() {
+async function ensureElevatedForDpi(feature, servers) {
   try {
     if (await invoke("is_elevated")) return true;
-    const yes = confirm(t("elev.dpiConfirm"));
+    const dns = feature === "doh";
+    const key = dns ? STORAGE_KEYS.dpiDohEnabled : STORAGE_KEYS.dpiEnabled;
+    const yes = confirm(t(dns ? "dpi.doh.elevate" : "elev.dpiConfirm"));
     if (!yes) return false;
     // On success relaunch_elevated terminates the current process right inside Rust,
     // so the intent to enable DPI must get into storage and the backup BEFORE UAC.
     const started = await persistDpiIntentForRelaunch({
-      getEnabled: () => localStorage.getItem("ninety.dpi.enabled") === "true",
-      setEnabled: (enabled) => localStorage.setItem("ninety.dpi.enabled", enabled ? "true" : "false"),
+      getEnabled: () => localStorage.getItem(key) === "true",
+      setEnabled: (enabled) => localStorage.setItem(key, String(enabled)),
+      servers: dns ? servers : undefined,
       backup: () => backupNow(),
       relaunch: () => invoke("relaunch_elevated", { connect: vpnSessionActive() }),
     });
     if (!started) {
-      toast(t("elev.dpiCancelled"), "error", 3000);
+      toast(t(dns ? "dpi.doh.driver" : "elev.dpiCancelled"), "error", 3000);
       return false;
     }
     toast(t("elev.relaunching"), "info", 2500);
@@ -1036,6 +1040,7 @@ if (settingsRoot) {
         throw new Error("очистка VPN не подтверждена; данные не удалены");
       }
       try {
+        if (!(await disableDoh())) throw new Error(t("dpi.doh.failed"));
         await invoke("dpi_stop");
       } catch (e) {
         throw new Error(`остановка DPI не подтверждена: ${e?.message || e}`, { cause: e });
@@ -4480,13 +4485,14 @@ async function autostartNetworkRuntime() {
       autoconnect,
       resume,
       dpiEnabled: localStorage.getItem("ninety.dpi.enabled") === "true",
+      dohEnabled: localStorage.getItem(STORAGE_KEYS.dpiDohEnabled) === "true",
       mode,
       tunSplitDiscord: splitDiscord,
     });
     if (!plan.shouldRun) return;
-    const { vpnWanted, tunWanted, dpiWanted } = plan;
+    const { vpnWanted, tunWanted, dpiWanted, dohWanted } = plan;
     // Elevation for TUN — only if we're actually going to bring up the VPN.
-    if (((tunWanted && vpnWanted) || dpiWanted) && !(await invoke("is_elevated"))) {
+    if (((tunWanted && vpnWanted) || dpiWanted || dohWanted) && !(await invoke("is_elevated"))) {
       if (tunWanted) setMode("tun"); // the restarted admin instance will come up in TUN
       // Only DPI bypass — without the VPN: otherwise every launch of such a user without
       // rights ended with the tunnel up.
@@ -4544,12 +4550,13 @@ async function autostartNetworkRuntime() {
       if (state === "connected") await excludeVpnNode(activeNodeForDisplay()?.host);
       await autostartDpiIfEnabled();
     }
+    const dohReady = !dohWanted || await autostartDohIfEnabled();
     if (resume) {
       const vpnReady = !resume.vpn || state === "connected" || await invoke("singbox_running");
       const dpiReady = !resume.dpi
         || (tunWanted && !splitDiscord)
         || (dpiWanted && await invoke("dpi_running"));
-      if (resumeRuntimeReady(resume.journal || resume, { vpnReady, dpiReady })) await markUpdateRuntimeReady();
+      if (resumeRuntimeReady(resume.journal || resume, { vpnReady, dpiReady, dohReady })) await markUpdateRuntimeReady();
     }
 }
 
@@ -4706,6 +4713,7 @@ async function showUpdateModal(update, opts = {}) {
         mode: getMode(),
       },
       onRuntimeStopped: () => {
+        resetDohRuntime();
         runtimeIdentity.invalidate();
         setState("idle");
       },
@@ -4726,6 +4734,7 @@ async function showUpdateModal(update, opts = {}) {
             if (!tunPaused && !(await invoke("dpi_running"))) recovered = false;
           } catch { recovered = false; }
         }
+        if (desired.doh && !(await autostartDohIfEnabled())) recovered = false;
         if (recovered) await markUpdateRuntimeReady();
         else setState("cleanup_error");
         return recovered;

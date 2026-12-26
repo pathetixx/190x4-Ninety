@@ -4,7 +4,16 @@ import { startupConnectRequested, startupRuntimePlan } from "../src/lib/startup-
 
 test("DPI восстанавливается после обычного запуска приложения", () => {
   const plan = startupRuntimePlan({ autoconnect: false, resume: null, dpiEnabled: true, mode: "systemProxy" });
-  assert.deepEqual(plan, { vpnWanted: false, tunWanted: false, dpiWanted: true, shouldRun: true });
+  assert.deepEqual(plan, { vpnWanted: false, tunWanted: false, dpiWanted: true, dohWanted: false, shouldRun: true });
+});
+
+test("DNS alone needs neither VPN nor bypass and pauses even in split TUN", () => {
+  const input = { dohEnabled: true, dpiEnabled: false, mode: "proxy", tunSplitDiscord: true };
+  assert.deepEqual(startupRuntimePlan(input), {
+    vpnWanted: false, tunWanted: false, dpiWanted: false, dohWanted: true, shouldRun: true,
+  });
+  assert.equal(startupRuntimePlan({ ...input, mode: "tun" }).shouldRun, false);
+  assert.equal(startupRuntimePlan({ ...input, mode: "tun", dpiEnabled: true }).dohWanted, false);
 });
 
 test("DPI остаётся на паузе в TUN без split Discord", () => {
@@ -17,7 +26,7 @@ test("a paused DPI-only OTA reaches journal cleanup without starting either engi
   const resume = { vpn: false, dpi: true };
   const input = { autoconnect: false, resume, dpiEnabled: true, mode: "tun", tunSplitDiscord: false };
   assert.deepEqual(startupRuntimePlan(input), {
-    vpnWanted: false, tunWanted: true, dpiWanted: false, shouldRun: true,
+    vpnWanted: false, tunWanted: true, dpiWanted: false, dohWanted: false, shouldRun: true,
   });
   assert.equal(startupRuntimePlan({ ...input, tunSplitDiscord: true }).dpiWanted, true);
   assert.equal(startupRuntimePlan({ ...input, resume: null }).shouldRun, false);

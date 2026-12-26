@@ -34,14 +34,14 @@ export function portableVersionChange(error) {
   }
 }
 
-export function buildUpdateJournal({ targetVersion, stage, sourceFingerprint, mode, vpn, dpi, attempts = 1 }) {
+export function buildUpdateJournal({ targetVersion, stage, sourceFingerprint, mode, vpn, dpi, doh, attempts = 1 }) {
   return {
     schemaVersion: 2,
     targetVersion: targetVersion || null,
     stage,
     sourceFingerprint: sourceFingerprint || null,
     mode: mode || null,
-    desired: { vpn: !!vpn, dpi: !!dpi },
+    desired: { vpn: !!vpn, dpi: !!dpi, doh: !!doh },
     attempts: Math.max(1, Number(attempts) || 1),
     updatedAt: Date.now(),
   };
@@ -63,9 +63,10 @@ export function clearUpdateJournal(storage = localStorage) {
   }
 }
 
-export function resumeRuntimeReady(resume, { vpnReady, dpiReady }, storage = globalThis.localStorage) {
+export function resumeRuntimeReady(resume, { vpnReady, dpiReady, dohReady }, storage = globalThis.localStorage) {
   const desired = resume?.schemaVersion === 2 ? resume.desired : resume;
-  const ready = (!desired?.vpn || vpnReady === true) && (!desired?.dpi || dpiReady === true);
+  const ready = (!desired?.vpn || vpnReady === true) && (!desired?.dpi || dpiReady === true)
+    && (!desired?.doh || dohReady === true);
   if (!ready || !storage) return ready;
   try {
     if (storage.getItem(RESUME_KEY) != null) clearUpdateJournal(storage);
@@ -88,7 +89,8 @@ export async function updateRecoveryRequired(journal, invoke, runtimeStopAttempt
       && snapshot?.sidecars?.clients !== "died"
     );
     const dpiReady = !desired?.dpi || !!(await invoke("dpi_running"));
-    return !(vpnReady && dpiReady);
+    const dohReady = !desired?.doh || !!(await invoke("dpi_doh_status"));
+    return !(vpnReady && dpiReady && dohReady);
   } catch {
     // Once a stop has started, an unknown state must not be passed off as a working one.
     return true;
@@ -380,6 +382,8 @@ export function openUpdateModal(update, opts = {}) {
       // the session (previously the flag was only about DPI — a user updating with
       // DPI off stayed disconnected until they pressed it by hand).
       let vpnWasOn = false;
+      let dohWasOn = false;
+      if (invoke) { try { dohWasOn = !!(await invoke("dpi_doh_status")); } catch {} }
       if (invoke) { try { vpnWasOn = !!(await invoke("singbox_running")); } catch {} }
       let journal = null;
       let runtimeStopAttempted = false;
@@ -388,7 +392,7 @@ export function openUpdateModal(update, opts = {}) {
         catch { return 1; }
       })();
       const writeResume = (stage) => {
-        if (!vpnWasOn && !dpiWasOn) return;
+        if (!vpnWasOn && !dpiWasOn && !dohWasOn) return;
         journal = buildUpdateJournal({
           targetVersion: activeUpdate.version,
           stage,
@@ -396,6 +400,7 @@ export function openUpdateModal(update, opts = {}) {
           mode: opts.resumeContext?.mode || null,
           vpn: vpnWasOn,
           dpi: dpiWasOn,
+          doh: dohWasOn,
           attempts: journalAttempt,
         });
         persistUpdateJournal(journal);

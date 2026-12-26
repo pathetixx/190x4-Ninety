@@ -1,4 +1,6 @@
-// Before a UAC relaunch the intent to enable DPI must be saved in advance:
+import { STORAGE_KEYS } from "./storage-policy.js";
+
+// Before a UAC relaunch the intent to enable DPI or DNS must be saved in advance:
 // a successful Rust relaunch terminates the current process immediately, so a write
 // after invoke would never run. On cancel/error we restore the previous value.
 export async function persistDpiIntentForRelaunch({
@@ -6,20 +8,27 @@ export async function persistDpiIntentForRelaunch({
   setEnabled,
   backup,
   relaunch,
+  servers,
+  storage = globalThis.localStorage,
 }) {
   const previous = !!getEnabled();
-  setEnabled(true);
-  await backup();
+  const key = STORAGE_KEYS.dpiDohIp;
+  const previousServers = servers == null ? null : storage.getItem(key);
+  let started = false;
   try {
-    const started = await relaunch();
+    if (servers != null) storage.setItem(key, servers);
+    setEnabled(true);
+    await backup();
+    started = await relaunch();
+    return started;
+  } finally {
     if (!started) {
       setEnabled(previous);
+      if (servers != null) {
+        if (previousServers == null) storage.removeItem(key);
+        else storage.setItem(key, previousServers);
+      }
       await backup();
     }
-    return started;
-  } catch (error) {
-    setEnabled(previous);
-    await backup();
-    throw error;
   }
 }

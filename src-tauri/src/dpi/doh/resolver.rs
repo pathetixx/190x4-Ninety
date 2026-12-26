@@ -128,7 +128,7 @@ impl Resolver {
 }
 
 // Probe concurrently, retaining user order even if the backup responds first.
-pub(super) struct Pool {
+pub(in crate::dpi) struct Pool {
     servers: Vec<Option<Resolver>>,
     state: Mutex<(usize, Vec<Probe>)>,
 }
@@ -161,7 +161,7 @@ impl Pool {
         })
     }
 
-    pub(super) fn status(&self) -> (usize, Vec<Probe>) {
+    pub(in crate::dpi) fn status(&self) -> (usize, Vec<Probe>) {
         self.state.lock_recover().clone()
     }
 

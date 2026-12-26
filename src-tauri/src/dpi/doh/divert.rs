@@ -55,8 +55,8 @@ impl Driver {
             let checksums = *dll.get::<Checksums>("WinDivertHelperCalcChecksums").ok()?;
             let shutdown = *dll.get::<Shutdown>("WinDivertShutdown").ok()?;
             let close = *dll.get::<Close>("WinDivertClose").ok()?;
-            // NETWORK, above winws2, NO_INSTALL. The DPI engine owns the driver.
-            let handle = open(FILTER.as_ptr(), 0, 1000, 0x10);
+            // NETWORK, above winws2. DNS can be the first user of the bundled driver.
+            let handle = open(FILTER.as_ptr(), 0, 1000, 0);
             if handle == -1 || handle == 0 {
                 return None;
             }
