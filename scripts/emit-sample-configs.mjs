@@ -144,8 +144,8 @@ const cases = [
     mode: "tun",
     options: opts({ warp: { ...DEFAULT_OPTIONS.warp, enabled: true, noisePreset: "default" } }),
     warpInfo: {
-      private_key: "aG9sZGVyLXByaXZhdGUta2V5LWJhc2U2NC1zdHJpbmc9",
-      peer_public_key: "aG9sZGVyLXB1YmxpYy1rZXktYmFzZTY0LXN0cmluZz0=",
+      private_key: Buffer.alloc(32, 1).toString("base64"),
+      peer_public_key: Buffer.alloc(32, 2).toString("base64"),
       client_id: "AAAA",
       local_ipv4: "172.16.0.2",
       local_ipv6: "2606:4700:110:8949:fed6:1c3f:79b3:e2d8",
