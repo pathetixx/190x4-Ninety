@@ -5,8 +5,8 @@
     "sha": "75fb4d2b1c9098b66e4b006da48bdbd6ca92df8d"
   },
   "xray-core": {
-    "tag": "v26.11.9",
-    "sha": "676eaf66f8f05d4d558ee7a74b4736623d3feeb9"
+    "tag": "v26.12.22",
+    "sha": "cb0b20ee851d7fd68a903756b0c6ae3cd6486349"
   },
   "naive": {
     "version": "v154.0.8037.49-5",
