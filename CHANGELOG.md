@@ -6,6 +6,28 @@ Every release, newest first — the same notes the app shows in its update windo
 
 Все релизы, свежие сверху — те же заметки, что приложение показывает в окне обновления.
 
+## v0.29.2 — 2026-12-28
+
+## English
+
+- Secure DNS now checks that Windows receives a test reply before showing “Active” and excludes that check from the query counter.
+- If Secure DNS stops unexpectedly, Ninety releases the DNS filter so Windows can resume normal DNS lookups.
+- When Ninety finds a working backup DNS server, it uses it on the first connection attempt.
+- WARP only can now start even if the selected profile or subscription is unusable.
+- Entering `auto` as the WARP server address now selects a server automatically for direct connections.
+- Ninety checks internet access through direct WARP before sending a success notification and shows the measured latency.
+- If direct WARP registration fails to reach Cloudflare, Ninety explains how to retry over a VPN.
+
+## Русский
+
+- Перед показом статуса «Активен» защищённый DNS проверяет, получила ли Windows тестовый ответ, и не учитывает эту проверку в счётчике запросов.
+- Если защищённый DNS неожиданно останавливается, Ninety отключает фильтр, чтобы Windows могла снова отправлять обычные DNS-запросы.
+- Найденный рабочий резервный DNS-сервер теперь используется при первой же попытке подключения.
+- Режим «Только WARP» теперь запускается, даже если выбранный профиль или подписка не работают.
+- Если указать `auto` в поле адреса сервера WARP, Ninety автоматически подберёт сервер для прямого подключения.
+- Перед уведомлением об успешном подключении напрямую через WARP Ninety проверяет доступ в интернет и показывает задержку.
+- Если при регистрации WARP не удаётся связаться с Cloudflare напрямую, Ninety подсказывает, как повторить попытку через VPN.
+
 ## v0.29.1 — 2026-12-26
 
 ## English
