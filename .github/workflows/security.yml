@@ -47,6 +47,17 @@ jobs:
         with:
           persist-credentials: false
       - uses: dtolnay/rust-toolchain@4be7066ada62dd38de10e7b70166bc74ed198c30 # stable
+      - name: Verify the Windows graph excludes the D-Bus backend
+        working-directory: src-tauri
+        run: |
+          set -euo pipefail
+          cargo tree --locked --workspace --all-features --target x86_64-pc-windows-msvc \
+            --prefix none --format '{p}' > "$RUNNER_TEMP/windows-tree.txt"
+          grep -q '^ninety v' "$RUNNER_TEMP/windows-tree.txt"
+          if grep '^zbus v' "$RUNNER_TEMP/windows-tree.txt"; then
+            echo "::error::zbus entered the Windows graph. Revisit the D-Bus advisory exceptions."
+            exit 1
+          fi
       - name: RustSec advisory audit
         uses: rustsec/audit-check@e60d118ced3b46aa382eec6fa3ec11d436c7e1b1 # post-v2.0.0 Node24 migration
         with:
@@ -145,6 +156,7 @@ jobs:
           # Check generated profiles with the same core we just audited.
           node --import ./tests/register.mjs scripts/emit-sample-configs.mjs "$tmpdir/samples"
           "$tmpdir/sing-box" check -c "$tmpdir/samples/wireguard-edited.json"
+          "$tmpdir/sing-box" check -c "$tmpdir/samples/warp.json"
           "$tmpdir/sing-box" check -c "$tmpdir/samples/clash.json"
       - name: Audit pinned Xray core
         shell: bash

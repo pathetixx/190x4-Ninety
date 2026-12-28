@@ -246,6 +246,7 @@ export const ar = {
       dns: "فشل استعلام DNS. تحقق من اسم الخادم.",
       tls: "خطأ TLS. تحقق من تطابق العنوان مع شهادة الخادم.",
       driver: "تعذر بدء التقاط DNS عبر WinDivert. تحقق من برنامج التشغيل وصلاحيات المسؤول.",
+      delivery: "استجاب DoH لكن Windows لم يتلقّ رد اختبار DNS. تحقق من مرشحات الشبكة وشبكات VPN الأخرى.",
       rejected: "لا توجد خوادم متاحة. تم الاحتفاظ بالإعدادات السابقة.",
       title: "DNS آمن (DoH)",
       desc: "يرسل استعلامات DNS العادية (UDP/53) عبر HTTPS حتى عند إيقاف التجاوز. تبقى إعدادات Windows كما هي.",
@@ -721,6 +722,7 @@ export const ar = {
     cleanupFailDesc: "تعذر تأكيد تنظيف مكونات الشبكة",
     needSource: "استورد إعدادًا أو اشتراكًا أولًا",
     warpUnreg: "WARP مُفعَّل لكنه غير مسجَّل — Settings → WARP → «تسجيل»",
+    warpUnverified: "تعذّر التحقق من الوصول إلى الإنترنت عبر WARP. جرّب خادمًا آخر في إعدادات WARP.",
     serverSwitched: "تم تبديل الخادم",
     switchErr: "تعذّر التبديل: {err}",
     subFallback: "اشتراك",
@@ -1086,6 +1088,7 @@ export const ar = {
     warp: {
       needRegistration: "يتطلب هذا الوضع تسجيل WARP صالحًا",
       scanCancelled: "أُلغي فحص WARP",
+      registrationOffline: "تعذّر الاتصال مباشرةً بـ Cloudflare. أوقف WARP واتصل بشبكة VPN تعمل ثم أعد محاولة التسجيل.",
     },
     diag: {
       emptyAnswer: "استجابة فارغة",

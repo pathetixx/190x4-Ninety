@@ -76,7 +76,7 @@ async function probe(dns) {
 // saves it in settings and returns the new address (otherwise null — nothing to touch).
 // toast is injected from main.js. onlyIf is a "still relevant" predicate (don't switch
 // if the user disconnected/changed the source during the probe).
-export async function ensureWorkingDirectDns({ toast, onlyIf } = {}) {
+export async function ensureWorkingDirectDns({ toast, onlyIf, runtimeOptions } = {}) {
   const cur = getOptionsSnapshot().dns?.directAddress || "";
   const st = await probe(cur);
   if (st !== "dead") return null; // ok / skip — don't intervene
@@ -94,6 +94,8 @@ export async function ensureWorkingDirectDns({ toast, onlyIf } = {}) {
     // comparison the watchdog silently put its fallback back over a fresh manual choice.
     if ((getOptionsSnapshot().dns?.directAddress || "") !== cur) return null;
     updateOption("dns.directAddress", cand);
+    // The pending build owns a snapshot taken before the asynchronous checks.
+    if (runtimeOptions) runtimeOptions.dns.directAddress = cand;
     toast?.(t("dns.switched", { dns: dnsHostLabel(cand) }), "warn", 6000, {
       desc: t("dns.switchedDesc"),
     });

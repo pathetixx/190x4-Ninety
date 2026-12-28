@@ -333,7 +333,7 @@ export function pickSelectorNow(proxiesResp) {
 export function pickEffectiveNode(proxiesResp) {
   const proxies = proxiesResp?.proxies || {};
   const sel = proxies.proxy;
-  if (!sel) return null;
+  if (!sel) return proxies.warp ? "warp" : null;
   if (!sel.now) {
     return sel.type && sel.type.toLowerCase() === "selector" ? null : "proxy";
   }

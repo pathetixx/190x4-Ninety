@@ -226,6 +226,7 @@ export const ja = {
       dns: "DNS 照会に失敗しました。サーバー名を確認してください。",
       tls: "TLS エラー。アドレスとサーバー証明書の一致を確認してください。",
       driver: "WinDivert による DNS キャプチャを開始できません。ドライバーと管理者権限を確認してください。",
+      delivery: "DoH は応答しましたが、Windows が DNS テストの応答を受信できませんでした。ネットワークフィルターや他の VPN を確認してください。",
       rejected: "利用可能なサーバーがありません。以前の設定を維持します。",
       title: "セキュア DNS (DoH)",
       desc: "回避がオフでも通常の DNS クエリ (UDP/53) を HTTPS で送信します。Windows の設定は変わりません。",
@@ -701,6 +702,7 @@ export const ja = {
     cleanupFailDesc: "ネットワークコンポーネントの終了を確認できませんでした",
     needSource: "先に設定またはサブスクリプションをインポートしてください",
     warpUnreg: "WARP はオンですが未登録です — 設定 → WARP →「登録」",
+    warpUnverified: "WARP 経由のインターネット接続を確認できませんでした。WARP 設定で別のサーバーをお試しください。",
     serverSwitched: "サーバーを切り替えました",
     switchErr: "切り替えできませんでした: {err}",
     subFallback: "サブスクリプション",
@@ -1046,6 +1048,7 @@ export const ja = {
     warp: {
       needRegistration: "このモードには有効な WARP 登録が必要です",
       scanCancelled: "WARP スキャンはキャンセルされました",
+      registrationOffline: "Cloudflare に直接接続できません。WARP をオフにし、利用可能な VPN に接続してから再登録してください。",
     },
     diag: {
       emptyAnswer: "空の応答",

@@ -100,6 +100,7 @@ import { initHealthWatchdog } from "/lib/health-watchdog.js";
 import { initTitlebar } from "/lib/titlebar.js";
 import { initPopovers } from "/lib/popovers.js";
 import { ensureWorkingDirectDns, startDnsGuard, stopDnsGuard } from "/lib/dns-guard.js";
+import { selectWarpPeer, standaloneWarp, warpPeerAddress } from "/lib/warp-runtime.js";
 import { initI18n, onLangChange, applyDom, t, tn } from "/lib/i18n/index.js";
 import { detectRegion } from "/lib/i18n/region-detect.js";
 import { applyLinkHandlers } from "/lib/link-handlers.js";
@@ -350,6 +351,8 @@ applyModeToUI(getMode());
     e.stopPropagation();
     const newVal = warpSwitch.dataset.on !== "true";
     updateOption("warp.enabled", newVal);
+    syncEmptyState();
+    updateHeroForActive();
     if (state === "connected" || state === "connecting") scheduleAutoReconnect();
     updateWarpBadge();
   });
@@ -591,9 +594,10 @@ function hasConnectSource() {
 }
 
 function activeDisplaySource() {
-  return getActiveSource() || (warpOnlyEnabled()
-    ? { kind: "warp", profile: { id: "warp", proto: "wireguard", name: "WARP", host: loadOptions().warp?.endpoint || "engage.cloudflareclient.com" } }
-    : null);
+  const opts = loadOptions();
+  const src = standaloneWarp(opts) ? null : getActiveSource();
+  if (src || !warpOnlyEnabled()) return src;
+  return { kind: "warp", profile: { id: "warp", proto: "wireguard", name: "WARP", host: opts.warp.endpoint } };
 }
 
 // Empty state: neither a subscription nor a config → show the onboarding wizard
@@ -814,8 +818,8 @@ function vpnNodeAddresses() {
   // The VPN is off — there's nothing to exclude: we don't resolve the saved source's names
   // and don't take its addresses out of the bypass for regular traffic.
   if (state === "idle" || state === "cleanup_error") return [];
-  const src = getActiveSource();
-  const nodes = src?.kind === "sub" ? (src.nodes || []) : (src?.profile ? [src.profile] : []);
+  const src = activeDisplaySource();
+  const nodes = src?.kind === "sub" ? (src.nodes || []) : (src?.kind === "single" ? [src.profile] : []);
   const out = [];
   const push = (value) => {
     const text = String(value ?? "").trim();
@@ -841,9 +845,7 @@ function vpnNodeAddresses() {
     }
   }
   const warp = loadOptions().warp;
-  // auto/auto4/auto6 — an endpoint choice by the scanner, not an address.
-  const warpHost = String(warp?.endpoint || "").replace(/:\d+$/, "");
-  if (warp?.enabled && warpHost && !/^auto[46]?$/i.test(warpHost)) push(warp.endpoint);
+  if (warp?.enabled && !strictPrivacyRequested()) push(activeWarpPeer || warpPeerAddress(warp.endpoint));
   return out;
 }
 setVpnNodesProvider(() => ({ domains: vpnNodeAddresses() }));
@@ -1706,8 +1708,8 @@ function clearQualityAutoHold() {
 }
 // Nodes of the active source with clash tags (a mirror of proxies-view.nodesFromSource).
 function qualityNodesFromSource() {
-  const src = getActiveSource();
-  if (!src) return [];
+  const src = activeDisplaySource();
+  if (!src || src.kind === "warp") return [];
   const raw = src.kind === "sub" ? (src.nodes || []) : [src.profile];
   const list = raw.filter(Boolean);
   return list.map((n, i) => ({ ...n, clashTag: list.length >= 2 ? nodeTag(i, n) : "proxy" }));
@@ -1847,9 +1849,9 @@ function commitActiveSource(kind, id) {
 }
 
 async function beginRuntimeOperation(kind, source = activeSourceRef()) {
-  const identitySource = kind === "sourceSwitch"
+  const identitySource = kind === "sourceSwitch" && !standaloneWarp(loadOptions())
     ? sourceById(source?.kind, source?.id)
-    : (getActiveSource() || activeDisplaySource());
+    : activeDisplaySource();
   const identityFingerprint = sourceFingerprint(identitySource);
   try {
     if (kind === "sourceSwitch") {
@@ -1964,7 +1966,7 @@ async function confirmActiveSourceDataplane(target, { token, isCurrent }) {
     if (!snapshot?.running || !Number(snapshot.processGeneration)) {
       return { status: "hardFailed", reason: "runtime_not_running" };
     }
-    const targetSource = sourceById(target.kind, target.id);
+    const targetSource = activeDisplaySource();
     const runtimeToken = runtimeIdentity.capture();
     if (targetSource?.kind === "sub" && targetSource.nodes?.length >= 2
       && runtimeToken && runtimeIdentity.isCurrent(runtimeToken)) {
@@ -2146,7 +2148,7 @@ sourceSwitchController = createSourceSwitchController({
 });
 
 const sourceMutations = createSourceMutationController({
-  getActiveSource,
+  getActiveSource: activeDisplaySource,
   getSource: sourceById,
   getState: () => state,
   invalidateRuntime: () => runtimeIdentity.invalidate(),
@@ -2324,7 +2326,9 @@ async function deleteAllProfiles() {
 // The subsystem is moved into a module; here only the instance with injected state/reconnect.
 // The aliases keep the old call names (updateWarpBadge/start/stopWarpRescanLoop),
 // scattered across setState/onChange/warp-switch — we don't touch them.
+let activeWarpPeer = null;
 const warpRescan = initWarpRescan({
+  getPeer: () => activeWarpPeer,
   getState: () => state,
   scheduleAutoReconnect,
   runtime: runtimeIdentity,
@@ -3243,6 +3247,7 @@ function setState(next, opts = {}) {
   applyHomeBottom(next);
 
   if (next === "idle") {
+    activeWarpPeer = null;
     runtimeSnapshotCache = null;
     needsReconnect = false;
     if (pendingReconnectTimer) { clearTimeout(pendingReconnectTimer); pendingReconnectTimer = null; }
@@ -3378,7 +3383,7 @@ function setState(next, opts = {}) {
     // Repeating the exclusion after a confirmed connection: the regular path sets
     // it BEFORE the core starts, but adopting someone else's runtime and a node switch
     // by the balancer also come here — there was no early call there.
-    try { excludeVpnNode(activeNodeForDisplay()?.host); } catch {}
+    try { excludeVpnNode(standaloneWarp(loadOptions()) ? activeWarpPeer : activeNodeForDisplay()?.host); } catch {}
     // The update endpoints became reachable through the tunnel — finish the check if direct
     // checks didn't go through (with some ISPs gitlab/github are cut when accessed directly).
     updateCheckIfStale();
@@ -3404,6 +3409,23 @@ function setState(next, opts = {}) {
 // A single ping renderer: the telemetry "Ping" cell + the location card.
 // delay > 0 && < 65000 → number + grade; 0/null → "— ms"; >= 65000 → "Timeout"
 let lastPingDelay = null;
+// Delay the success notification until the WARP outbound has carried a
+// request. A failed test site alone is insufficient reason to tear down a VPN.
+async function checkDirectWarp(token) {
+  let sample;
+  try { sample = await testNode("warp", { timeoutMs: 5000, token }); }
+  catch { /* No confirmation from the local controller. */ }
+  if (state !== "connected" || !runtimeIdentity.isCurrent(token)) return;
+  if (!sample?.delay) {
+    applyPingDisplay(sample?.failure ? 65000 : 0);
+    toast(t("conn.warpUnverified"), "warn", 8000, { group: "conn" });
+    return;
+  }
+  applyPingDisplay(sample.delay);
+  toast(t("conn.protected"), "connected", 2200, { group: "conn", desc: "WARP" });
+  notifyConnectedWithRealNode(false);
+}
+
 function applyPingDisplay(delay) {
   lastPingDelay = delay;
   const num = Number(delay);
@@ -3528,7 +3550,7 @@ async function syncEffectiveFromClash({ knownTag, token = runtimeIdentity.captur
   }
   if (!runtimeIdentity.isCurrent(token)) return;
   if (!tag) return;
-  const src = getActiveSource();
+  const src = activeDisplaySource();
   if (!src || src.kind !== "sub") return;
   // The outbound tag uses the single formula from singbox.js (nodeTag) so they don't diverge.
   const node = src.nodes.find((n, i) => nodeTag(i, n) === tag);
@@ -3728,8 +3750,8 @@ async function connectNetwork({ epoch = networkIntentEpoch, operationToken = nul
       if (!elevated) return false;
     }
     if (!isCurrentNetworkIntent(epoch, "connected")) return false;
-    const src = getActiveSource();
     const savedOptions = loadOptions();
+    const src = standaloneWarp(savedOptions) ? null : getActiveSource();
     const strictPrivacy = !!savedOptions.privacy?.strictTunnel;
     const runtimeSource = src || activeDisplaySource();
     const warpOnly = !strictPrivacy && !src && warpOnlyEnabled();
@@ -3778,13 +3800,14 @@ async function connectNetwork({ epoch = networkIntentEpoch, operationToken = nul
       // all resolvers as dead and raise a false alarm with a watchdog pause.
       if (!strictPrivacy && !killSwitchMustSurviveRuntimeStop()) {
         await ensureWorkingDirectDns({
+          runtimeOptions: options,
           toast,
           onlyIf: () => state === "connecting" && connectAttempts.isCurrent(attemptEpoch),
         });
       }
       if (!isCurrentNetworkIntent(epoch, "connected") || !connectAttempts.isCurrent(attemptEpoch) || state !== "connecting") return false;
       // If WARP is enabled — pull the registration from the writable config dir/warp.json
-      // and pass it to the builder. Without warpInfo the builder silently skips the warp endpoint.
+      // and pass it to the builder. Never fall through to a different outbound.
       let warpInfo = null;
       if (options.warp?.enabled) {
         try { warpInfo = await invoke("warp_status"); } catch {}
@@ -3796,6 +3819,11 @@ async function connectNetwork({ epoch = networkIntentEpoch, operationToken = nul
           toast(t("conn.warpUnreg"), "error", 3500);
           return false;
         }
+        connectStage = "warp_peer";
+        const peer = await selectWarpPeer(options.warp, invoke, !killSwitchMustSurviveRuntimeStop());
+        if (!isCurrentNetworkIntent(epoch, "connected") || !connectAttempts.isCurrent(attemptEpoch) || state !== "connecting") return false;
+        if (peer) options.warp.endpoint = peer;
+        activeWarpPeer = warpPeerAddress(options.warp.endpoint);
       }
       // Loopback bridge ports (xhttp/naive/TT): the default 31100+ bases may be
       // taken by a foreign process — Rust picks free ranges with a bind probe.
@@ -3851,7 +3879,7 @@ async function connectNetwork({ epoch = networkIntentEpoch, operationToken = nul
       // the first TLS/VLESS handshake to the server: that's exactly what winws2 could
       // mangle, and the symptom looked like "the first connect doesn't come up".
       // We don't consider the error fatal: DPI bypass may be off altogether.
-      try { await excludeVpnNode((pinned?.value || activeNodeForDisplay())?.host); } catch {}
+      try { await excludeVpnNode(warpOnly ? activeWarpPeer : (pinned?.value || activeNodeForDisplay())?.host); } catch {}
       if (!isCurrentNetworkIntent(epoch, "connected") || !connectAttempts.isCurrent(attemptEpoch) || state !== "connecting") return false;
       let runtimeToken = runtimeIdentity.begin({
         source: runtimeSource, mode: runtimeInfo.mode, configJson,
@@ -3910,7 +3938,7 @@ async function connectNetwork({ epoch = networkIntentEpoch, operationToken = nul
       }
       const topology = topologyReadiness.topology;
       connectStage = "selection";
-      if (!runtimeInfo.strictPrivacy) {
+      if (!runtimeInfo.strictPrivacy && !warpOnly) {
         const restoredSelection = await restoreRememberedProxySelection({
           source: runtimeSource,
           topology,
@@ -4018,6 +4046,11 @@ async function connectNetwork({ epoch = networkIntentEpoch, operationToken = nul
           token: runtimeToken,
         }),
         onConnected: () => {
+          if (options.warp?.enabled && options.warp.mode === "direct") {
+            syncTrayMenu();
+            void checkDirectWarp(runtimeToken);
+            return;
+          }
           const src0 = activeDisplaySource();
           const isMultiSub = !runtimeInfo.strictPrivacy
             && src0?.kind === "sub"

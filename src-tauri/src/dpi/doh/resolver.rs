@@ -96,12 +96,15 @@ impl Resolver {
     }
 
     async fn exchange(&self, query: &[u8]) -> Result<Vec<u8>, &'static str> {
+        // RFC 8484 section 4.1. HTTP correlates replies. Keep the UDP ID local.
+        let mut wire = query.to_vec();
+        wire[..2].fill(0);
         let response = self
             .client
             .post(self.url.clone())
             .header("Accept", MEDIA)
             .header("Content-Type", MEDIA)
-            .body(query.to_vec())
+            .body(wire.clone())
             .send()
             .await
             .map_err(|e| request_error(&e))?;
@@ -115,10 +118,11 @@ impl Resolver {
         {
             return Err(FAILED);
         }
-        let bytes = util::read_response_capped(response, 65535, "DoH")
+        let mut bytes = util::read_response_capped(response, 65535, "DoH")
             .await
             .map_err(|_| FAILED)?;
-        dnscheck::matches_question(&bytes, query).map_err(|_| DNS)?;
+        dnscheck::matches_question(&bytes, &wire).map_err(|_| DNS)?;
+        bytes[..2].copy_from_slice(&query[..2]);
         // NXDOMAIN and policy responses are final. Retry a server failure only.
         if bytes[3] & 15 == 2 {
             return Err(DNS);
@@ -199,12 +203,13 @@ impl Pool {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
     // Test only the wire exchange over loopback. Real endpoints require HTTPS.
-    async fn stub(query: Vec<u8>, rcode: u8) -> Resolver {
+    async fn stub(mut query: Vec<u8>, rcode: u8) -> Resolver {
+        query[..2].fill(0);
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
         tokio::spawn(async move {
@@ -218,6 +223,10 @@ mod tests {
             let mut answer = query;
             answer[2] |= 0x80;
             answer[3] = rcode;
+            if rcode == 0 {
+                answer[7] = 1;
+                answer.extend([0xc0, 12, 0, 1, 0, 1, 0, 0, 0, 30, 0, 4, 192, 0, 2, 42]);
+            }
             let headers = format!("HTTP/1.1 200 OK\r\nContent-Type: {MEDIA}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", answer.len());
             socket.write_all(headers.as_bytes()).await.unwrap();
             socket.write_all(&answer).await.unwrap();
@@ -231,6 +240,13 @@ mod tests {
         }
     }
 
+    pub(in crate::dpi::doh) async fn local_pool(query: Vec<u8>) -> Pool {
+        Pool {
+            servers: vec![Some(stub(query, 0).await)],
+            state: Mutex::new((0, vec![Ok(1)])),
+        }
+    }
+
     #[tokio::test]
     async fn retries_servfail_and_keeps_nxdomain_from_backup() {
         let query = dnscheck::build_dns_query("example.com").unwrap();
@@ -240,7 +256,9 @@ mod tests {
             servers: vec![Some(primary), None, Some(backup)],
             state: Mutex::new((0, vec![Ok(9), Err(TLS), Ok(42)])),
         };
-        assert_eq!(pool.exchange(&query).await.unwrap()[3], 3);
+        let answer = pool.exchange(&query).await.unwrap();
+        assert_eq!(answer[3], 3);
+        assert_eq!(answer[..2], query[..2]);
         assert_eq!(pool.status(), (2, vec![Err(DNS), Err(TLS), Ok(42)]));
     }
 
