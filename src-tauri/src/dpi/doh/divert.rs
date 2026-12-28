@@ -25,7 +25,7 @@ pub(super) struct Address {
 }
 const _: () = assert!(std::mem::size_of::<Address>() == 80);
 const OUTBOUND: u32 = 1 << 17;
-const FILTER: &std::ffi::CStr = c"outbound and !loopback and udp.DstPort == 53";
+pub(super) const FILTER: &std::ffi::CStr = c"outbound and !loopback and udp.DstPort == 53";
 
 pub(super) struct Driver {
     _dll: Library,
@@ -40,6 +40,10 @@ pub(super) struct Driver {
 
 impl Driver {
     pub(super) fn open(bin: &Path) -> Option<Self> {
+        Self::open_filtered(bin, FILTER)
+    }
+
+    pub(super) fn open_filtered(bin: &Path, filter: &std::ffi::CStr) -> Option<Self> {
         if !bin.is_absolute() {
             return None;
         }
@@ -56,7 +60,7 @@ impl Driver {
             let shutdown = *dll.get::<Shutdown>("WinDivertShutdown").ok()?;
             let close = *dll.get::<Close>("WinDivertClose").ok()?;
             // NETWORK, above winws2. DNS can be the first user of the bundled driver.
-            let handle = open(FILTER.as_ptr(), 0, 1000, 0);
+            let handle = open(filter.as_ptr(), 0, 1000, 0);
             if handle == -1 || handle == 0 {
                 return None;
             }

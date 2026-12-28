@@ -20,7 +20,7 @@ const WARP_HISTORY_LIMIT = 20;
 
 // getState() — a getter of the current connection state from main ("idle"|"connecting"|
 // "connected"); scheduleAutoReconnect — a debounced core reconnect after an endpoint change.
-export function initWarpRescan({ getState, scheduleAutoReconnect, runtime }) {
+export function initWarpRescan({ getState, getPeer, scheduleAutoReconnect, runtime }) {
   const locWarpRow = document.getElementById("loc-warp-row");
   const locWarpEndpoint = document.getElementById("loc-warp-endpoint");
   let timer = null;
@@ -33,7 +33,7 @@ export function initWarpRescan({ getState, scheduleAutoReconnect, runtime }) {
     const enabled = !o.privacy?.strictTunnel && !!o.warp?.enabled;
     const connected = getState() === "connected";
     if (!enabled || !connected) { locWarpRow.hidden = true; return; }
-    locWarpEndpoint.textContent = o.warp?.endpoint || "—";
+    locWarpEndpoint.textContent = getPeer?.() || o.warp?.endpoint || "—";
     locWarpRow.hidden = false;
   }
 

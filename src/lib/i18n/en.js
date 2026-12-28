@@ -230,6 +230,7 @@ export const en = {
       dns: "DNS lookup failed. Check the server name.",
       tls: "TLS failed. Check that the address matches the server certificate.",
       driver: "Could not start DNS capture with WinDivert. Check the driver and administrator permissions.",
+      delivery: "DoH responded, but Windows did not receive the DNS test reply. Check network filters and other VPNs.",
       rejected: "No server responded. Previous settings kept.",
       title: "Secure DNS (DoH)",
       desc: "Sends regular DNS queries (UDP/53) over HTTPS even with bypass off. Windows settings stay unchanged.",
@@ -705,6 +706,7 @@ export const en = {
     cleanupFailDesc: "Network component cleanup could not be confirmed",
     needSource: "Import a config or subscription first",
     warpUnreg: "WARP is on but not registered — Settings → WARP → “Register”",
+    warpUnverified: "Could not verify internet access through WARP. Try another server in WARP settings.",
     serverSwitched: "Server switched",
     switchErr: "Couldn't switch: {err}",
     subFallback: "Subscription",
@@ -1054,6 +1056,7 @@ export const en = {
     warp: {
       needRegistration: "This mode needs a valid WARP registration",
       scanCancelled: "The WARP scan was cancelled",
+      registrationOffline: "Could not reach Cloudflare directly. Turn off WARP, connect to a working VPN and retry registration.",
     },
     diag: {
       emptyAnswer: "Empty response",

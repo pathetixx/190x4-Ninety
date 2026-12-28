@@ -1,9 +1,12 @@
 //! Session-scoped DoH for ordinary UDP DNS. No adapter, registry or DNS
 //! policy writes: closing the WinDivert handle restores the original path.
+use crate::dnscheck;
 use crate::util::{self, MutexExt};
+use std::net::UdpSocket;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, Weak};
+use std::time::Duration;
 mod divert;
 mod resolver;
 use divert::Driver;
@@ -136,19 +139,54 @@ impl Delivery {
 }
 
 pub(super) struct Session {
-    driver: Arc<Driver>,
+    // The reader owns capture. A failed reader must release the filter even
+    // if the UI keeps this session around to display its last statistics.
+    driver: Weak<Driver>,
     reader: Option<std::thread::JoinHandle<()>>,
     traffic: Arc<Mutex<Arc<Traffic>>>,
     generation: u64,
 }
 
+fn delivery_error() -> String {
+    util::i18n_error("dpi.doh.delivery")
+}
+
+// Use a fresh socket and a documentation address, never the user's DNS or a
+// public UDP resolver. Only a packet seen by this reader can pass the check.
+fn check_socket() -> Result<UdpSocket, String> {
+    let socket = UdpSocket::bind("0.0.0.0:0").map_err(|_| delivery_error())?;
+    socket
+        .connect("192.0.2.1:53")
+        .map_err(|_| delivery_error())?;
+    socket
+        .set_read_timeout(Some(Duration::from_millis(3500)))
+        .map_err(|_| delivery_error())?;
+    Ok(socket)
+}
+
 impl Session {
     fn open(bin: &Path, generation: u64, route: Arc<Traffic>) -> Result<Self, String> {
-        let driver = Arc::new(Driver::open(bin).ok_or_else(driver_error)?);
+        let socket = check_socket()?;
+        let driver = Driver::open(bin).ok_or_else(driver_error)?;
+        Self::start(driver, generation, route, socket)
+    }
+
+    fn start(
+        driver: Driver,
+        generation: u64,
+        route: Arc<Traffic>,
+        socket: UdpSocket,
+    ) -> Result<Self, String> {
+        let port = socket.local_addr().map_err(|_| delivery_error())?.port();
+        let query = dnscheck::build_dns_query("example.com")?;
+        let marker = query.clone();
+        let verified = Arc::new(AtomicBool::new(false));
+        let delivered = verified.clone();
+        let capture = Arc::new(driver);
+        let driver = Arc::downgrade(&capture);
         let traffic = Arc::new(Mutex::new(route));
         let current = traffic.clone();
         let runtime = tokio::runtime::Handle::current();
-        let capture = driver.clone();
         let reader = std::thread::Builder::new()
             .name("dpi-doh".into())
             .spawn(move || {
@@ -174,6 +212,11 @@ impl Session {
                         }
                         continue;
                     }
+                    let check = (udp == 20
+                        && word(packet, udp) == usize::from(port)
+                        && packet[16..20] == [192, 0, 2, 1]
+                        && packet[udp + 8..] == marker)
+                        .then(|| delivered.clone());
                     let sender = Arc::downgrade(&capture);
                     tasks.spawn_on(
                         async move {
@@ -181,8 +224,15 @@ impl Session {
                             let ok = answer.as_ref().is_some_and(|a| a.len() <= 65535 - udp - 8);
                             reply(&mut data, udp, end, answer);
                             if let Some(sender) = sender.upgrade() {
-                                let sent = sender.send(&mut data, addr, true);
-                                route.delivery.record(sent && ok);
+                                if let Some(check) = check {
+                                    // Publish before injection: the receiving thread may
+                                    // wake up before WinDivertSend returns.
+                                    check.store(ok, Ordering::Release);
+                                    sender.send(&mut data, addr, true);
+                                } else {
+                                    let sent = sender.send(&mut data, addr, true);
+                                    route.delivery.record(sent && ok);
+                                }
                             }
                         },
                         &runtime,
@@ -191,12 +241,24 @@ impl Session {
                 // Dropping the JoinSet cancels outstanding HTTPS requests.
             })
             .map_err(|_| driver_error())?;
-        Ok(Self {
+        let session = Self {
             generation,
             traffic,
             driver,
             reader: Some(reader),
-        })
+        };
+        // A successful driver send does not guarantee delivery to Winsock.
+        // Dropping the provisional session on error restores regular DNS.
+        socket.send(&query).map_err(|_| delivery_error())?;
+        let mut answer = [0; 4096];
+        let size = socket.recv(&mut answer).map_err(|_| delivery_error())?;
+        if !verified.load(Ordering::Acquire)
+            || dnscheck::validate_dns_response(&answer[..size], &query).is_err()
+            || session.finished()
+        {
+            return Err(delivery_error());
+        }
+        Ok(session)
     }
 
     fn finished(&self) -> bool {
@@ -204,7 +266,13 @@ impl Session {
     }
 
     fn shutdown(&mut self) -> Result<(), String> {
-        if self.reader.is_some() && !self.finished() && !self.driver.shutdown() {
+        if self.reader.is_some()
+            && !self.finished()
+            && self
+                .driver
+                .upgrade()
+                .is_some_and(|driver| !driver.shutdown())
+        {
             return Err(driver_error());
         }
         if let Some(reader) = self.reader.take() {
@@ -288,7 +356,37 @@ impl Drop for Session {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::dnscheck;
+
+    #[tokio::test]
+    async fn windows_dns_round_trip() {
+        if std::env::var_os("NINETY_TEST_WINDIVERT").is_none() {
+            return;
+        }
+        let socket = check_socket().unwrap();
+        let port = socket.local_addr().unwrap().port();
+        let filter = std::ffi::CString::new(format!(
+            "({}) and ip.DstAddr == 192.0.2.1 and udp.SrcPort == {port}",
+            divert::FILTER.to_str().unwrap()
+        ))
+        .unwrap();
+        let bin = Path::new(env!("CARGO_MANIFEST_DIR")).join("dpi/bin");
+        let driver = Driver::open_filtered(&bin, &filter).expect("open bundled WinDivert");
+        let pool =
+            resolver::tests::local_pool(dnscheck::build_dns_query("example.com").unwrap()).await;
+        let route = Arc::new(Traffic {
+            pool,
+            delivery: Delivery::default(),
+        });
+        tokio::task::spawn_blocking(move || {
+            let mut session = Session::start(driver, 1, route, socket).unwrap();
+            assert_eq!(session.status().answered, 0);
+            assert!(!session.status().failed);
+            session.shutdown().unwrap();
+            assert!(session.driver.upgrade().is_none());
+        })
+        .await
+        .unwrap();
+    }
 
     #[test]
     fn only_delivered_resolver_answers_count_and_success_clears_the_error() {

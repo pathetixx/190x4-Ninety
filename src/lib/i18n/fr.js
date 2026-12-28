@@ -234,6 +234,7 @@ export const fr = {
       dns: "Échec de la requête DNS. Vérifiez le nom du serveur.",
       tls: "Échec TLS. Vérifiez que l’adresse correspond au certificat du serveur.",
       driver: "Impossible de capturer le DNS avec WinDivert. Vérifiez le pilote et les droits administrateur.",
+      delivery: "DoH a répondu, mais Windows n’a pas reçu la réponse au test DNS. Vérifiez les filtres réseau et les autres VPN.",
       rejected: "Aucun serveur disponible. Les anciens réglages sont conservés.",
       title: "DNS sécurisé (DoH)",
       desc: "Envoie les requêtes DNS classiques (UDP/53) via HTTPS même sans contournement. Les paramètres Windows restent inchangés.",
@@ -709,6 +710,7 @@ export const fr = {
     cleanupFailDesc: "Le nettoyage des composants réseau n’a pas pu être confirmé",
     needSource: "Importez d’abord une config ou un abonnement",
     warpUnreg: "WARP est activé mais non enregistré — Paramètres → WARP → « Enregistrer »",
+    warpUnverified: "Impossible de vérifier l’accès à Internet via WARP. Essayez un autre serveur dans les paramètres WARP.",
     serverSwitched: "Serveur changé",
     switchErr: "Changement impossible : {err}",
     subFallback: "Abonnement",
@@ -1062,6 +1064,7 @@ export const fr = {
     warp: {
       needRegistration: "Ce mode nécessite une inscription WARP valide",
       scanCancelled: "L'analyse WARP a été annulée",
+      registrationOffline: "Connexion directe à Cloudflare impossible. Désactivez WARP, connectez-vous à un VPN fonctionnel et réessayez l’inscription.",
     },
     diag: {
       emptyAnswer: "Réponse vide",

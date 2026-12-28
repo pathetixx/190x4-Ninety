@@ -2,6 +2,7 @@
 // Protocol parsers live in protocol-parsers.js; here — the builder + the storage facade.
 
 import { DEFAULT_OPTIONS } from "/lib/options.js";
+import { standaloneWarp, warpPeerAddress } from "/lib/warp-runtime.js";
 import { normalizeFakePacket } from "/lib/wireguard-noise.js";
 import { DEFAULT_PROBE_URL } from "/lib/probe-targets.js";
 import { t } from "/lib/i18n/index.js";
@@ -18,7 +19,6 @@ import {
 import {
   parsePort,
   safeAtob,
-  splitHostPort,
 } from "/lib/url-helpers.js";
 import { parseAwgHeader, parseLink, parseTrustTunnelToml, profileProto, stripXrayFileFields, vlessEncryptionOf } from "/lib/protocol-parsers.js";
 import { GEOSITE_BASE, REGION_GEOSITE, isKnownSet, parseSetRef, setUrl } from "/lib/rule-sets.js";
@@ -1150,20 +1150,8 @@ function buildWarpEndpoint(warpOpts, warpInfo) {
   if (!warpOpts?.enabled || !warpInfo?.private_key || !warpInfo?.peer_public_key) {
     return null;
   }
-  const endpointStr = warpOpts.endpoint || "engage.cloudflareclient.com:2408";
-  // hostPort: either host:port, or auto4/auto6/auto → host = the string, port = 2408
-  let host = endpointStr, port = 2408;
-  if (/^auto[46]?$/.test(endpointStr)) {
-    host = endpointStr;
-  } else {
-    try {
-      const { host: h, port: p } = splitHostPort(endpointStr);
-      host = h;
-      if (p) port = p;
-    } catch {
-      // fallback: keep endpointStr as the host
-    }
-  }
+  const endpointStr = warpPeerAddress(warpOpts.endpoint);
+  const { host, port = 2408 } = parseOptionalHostPort(endpointStr);
 
   // client_id base64 → 3 reserved bytes (CF checks the first 3)
   const clientIdRaw = safeAtob(warpInfo.client_id || "");
@@ -1907,13 +1895,16 @@ export function buildConfig({
   const src = source ?? (profile ? { kind: "single", profile } : null);
 
   const warpEndpoint = buildWarpEndpoint(opts.warp, warpInfo);
+  if (opts.warp?.enabled && !warpEndpoint) throw new Error(t("conn.warpUnreg"));
   // A WARP peer by domain: with dns-remote (detour through WARP) it would be resolved through
   // WARP itself. Like the server addresses, it gets direct dns-direct.
-  if (warpEndpoint && opts.route?.resolveDestination
-      && (warpEndpoint.peers || []).some((peer) => peer?.address && !isIpLiteral(peer.address))) {
-    warpEndpoint.domain_resolver = "dns-direct";
+  if (warpEndpoint && !isIpLiteral(warpEndpoint.peers[0].address)) {
+    const family = /^auto([46])$/i.exec(opts.warp.endpoint)?.[1];
+    warpEndpoint.domain_resolver = family
+      ? { server: "dns-direct", strategy: `ipv${family}_only` }
+      : "dns-direct";
   }
-  const warpOnly = !src && !!warpEndpoint && opts.warp?.mode === "direct";
+  const warpOnly = !!warpEndpoint && opts.warp.mode === "direct" && (!src || standaloneWarp(opts));
   if (!src && !warpOnly) throw new Error(t("sb.err.buildNoSource"));
 
   // Connection test URL/interval from settings (keys connectionTestUrl/intervalSec,
@@ -2167,7 +2158,7 @@ export function validateConfigReferences(config) {
   // WARP goes via a detour into the selector, and a typo there also keeps the core from coming up.
   for (const [i, endpoint] of (config.endpoints || []).entries()) {
     requireOutbound(endpoint?.detour, `endpoints[${i}].detour`);
-    requireDns(endpoint?.domain_resolver, `endpoints[${i}].domain_resolver`);
+    requireDns(endpoint?.domain_resolver?.server ?? endpoint?.domain_resolver, `endpoints[${i}].domain_resolver`);
   }
   for (const [i, server] of (config.dns?.servers || []).entries()) {
     requireOutbound(server?.detour, `dns.servers[${i}].detour`);

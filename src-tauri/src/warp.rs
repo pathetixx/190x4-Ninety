@@ -312,7 +312,13 @@ async fn cf_register(
         .json(&body)
         .send()
         .await
-        .map_err(|e| format!("cf reg: {e}"))?;
+        .map_err(|e| {
+            if via.is_none() {
+                crate::util::i18n_error("backend.warp.registrationOffline")
+            } else {
+                format!("cf reg: {}", e.without_url())
+            }
+        })?;
     let status = resp.status();
     let text =
         crate::util::read_response_text_capped(resp, MAX_CF_API_RESPONSE_BYTES, "cf reg").await?;

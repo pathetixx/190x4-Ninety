@@ -226,6 +226,7 @@ export const ko = {
       dns: "DNS 조회 실패. 서버 이름을 확인하세요.",
       tls: "TLS 오류. 주소와 서버 인증서가 일치하는지 확인하세요.",
       driver: "WinDivert로 DNS 캡처를 시작할 수 없습니다. 드라이버와 관리자 권한을 확인하세요.",
+      delivery: "DoH가 응답했지만 Windows에서 DNS 테스트 응답을 받지 못했습니다. 네트워크 필터와 다른 VPN을 확인하세요.",
       rejected: "사용 가능한 서버가 없어 이전 설정을 유지합니다.",
       title: "보안 DNS (DoH)",
       desc: "우회가 꺼져 있어도 일반 DNS 쿼리(UDP/53)를 HTTPS로 보냅니다. Windows 설정은 바뀌지 않습니다.",
@@ -701,6 +702,7 @@ export const ko = {
     cleanupFailDesc: "네트워크 구성 요소 정리를 확인하지 못했습니다",
     needSource: "먼저 설정 또는 구독을 가져오세요",
     warpUnreg: "WARP가 켜져 있지만 등록되지 않았습니다 — 설정 → WARP → 「등록」",
+    warpUnverified: "WARP를 통한 인터넷 연결을 확인할 수 없습니다. WARP 설정에서 다른 서버를 선택해 보세요.",
     serverSwitched: "서버를 전환했습니다",
     switchErr: "전환할 수 없습니다: {err}",
     subFallback: "구독",
@@ -1046,6 +1048,7 @@ export const ko = {
     warp: {
       needRegistration: "이 모드에는 유효한 WARP 등록이 필요합니다",
       scanCancelled: "WARP 검사가 취소되었습니다",
+      registrationOffline: "Cloudflare에 직접 연결할 수 없습니다. WARP를 끄고 작동하는 VPN에 연결한 후 등록을 다시 시도하세요.",
     },
     diag: {
       emptyAnswer: "빈 응답",

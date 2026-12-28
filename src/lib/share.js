@@ -147,6 +147,8 @@ export async function exportSingboxJson(source, toast) {
     // The login/password pair is substituted into the LAN inbound only by the backend at launch. In a file
     // such an inbound would stay open to the whole network, so it doesn't go into the export.
     const options = loadOptions();
+    // Export only the selected source. WARP registration belongs to this device.
+    options.warp.enabled = false;
     const { config } = buildConfig({
       source: source.kind === "sub" ? { ...source, nodes: exportable } : source,
       mode: getMode(),

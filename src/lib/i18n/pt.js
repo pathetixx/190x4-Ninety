@@ -234,6 +234,7 @@ export const pt = {
       dns: "Falha na consulta DNS. Verifique o nome do servidor.",
       tls: "Falha de TLS. Verifique se o endereço corresponde ao certificado do servidor.",
       driver: "Não foi possível iniciar a captura DNS com WinDivert. Verifique o driver e as permissões de administrador.",
+      delivery: "O DoH respondeu, mas o Windows não recebeu a resposta do teste de DNS. Verifique os filtros de rede e outras VPNs.",
       rejected: "Nenhum servidor disponível. As configurações anteriores foram mantidas.",
       title: "DNS seguro (DoH)",
       desc: "Envia consultas DNS comuns (UDP/53) por HTTPS mesmo com o contorno desativado. As configurações do Windows permanecem inalteradas.",
@@ -709,6 +710,7 @@ export const pt = {
     cleanupFailDesc: "Não foi possível confirmar a limpeza dos componentes de rede",
     needSource: "Importe primeiro uma config ou subscrição",
     warpUnreg: "O WARP está ativo mas não registado — Definições → WARP → «Registar»",
+    warpUnverified: "Não foi possível verificar o acesso à internet pelo WARP. Tente outro servidor nas configurações do WARP.",
     serverSwitched: "Servidor trocado",
     switchErr: "Não foi possível trocar: {err}",
     subFallback: "Subscrição",
@@ -1062,6 +1064,7 @@ export const pt = {
     warp: {
       needRegistration: "Este modo precisa de um registro WARP válido",
       scanCancelled: "A verificação do WARP foi cancelada",
+      registrationOffline: "Não foi possível acessar a Cloudflare diretamente. Desative o WARP, conecte-se a uma VPN que funcione e tente registrar novamente.",
     },
     diag: {
       emptyAnswer: "Resposta vazia",

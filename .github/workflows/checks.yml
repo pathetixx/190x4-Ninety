@@ -133,6 +133,8 @@ jobs:
           Set-Content -Path "src-tauri/binaries/wintun.dll" -Value "stub"
 
       - name: cargo test
+        env:
+          NINETY_TEST_WINDIVERT: "1"
         run: cargo test --manifest-path src-tauri/Cargo.toml
 
       - name: cargo fmt (gating)

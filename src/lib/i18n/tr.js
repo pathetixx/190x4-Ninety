@@ -230,6 +230,7 @@ export const tr = {
       dns: "DNS sorgusu başarısız. Sunucu adını kontrol edin.",
       tls: "TLS hatası. Adresin sunucu sertifikasıyla eşleştiğini kontrol edin.",
       driver: "WinDivert ile DNS yakalama başlatılamadı. Sürücüyü ve yönetici izinlerini kontrol edin.",
+      delivery: "DoH yanıt verdi ancak Windows DNS test yanıtını almadı. Ağ filtrelerini ve diğer VPN’leri kontrol edin.",
       rejected: "Sunuculara ulaşılamıyor. Önceki ayarlar korundu.",
       title: "Güvenli DNS (DoH)",
       desc: "Engel aşma kapalıyken bile normal DNS sorgularını (UDP/53) HTTPS üzerinden gönderir. Windows ayarları değişmez.",
@@ -705,6 +706,7 @@ export const tr = {
     cleanupFailDesc: "Ağ bileşenlerinin temizlendiği doğrulanamadı",
     needSource: "Önce bir yapılandırma veya abonelik içe aktarın",
     warpUnreg: "WARP açık ama kayıtlı değil — Ayarlar → WARP → “Kaydet”",
+    warpUnverified: "WARP üzerinden internet erişimi doğrulanamadı. WARP ayarlarından başka bir sunucu deneyin.",
     serverSwitched: "Sunucu değiştirildi",
     switchErr: "Değiştirilemedi: {err}",
     subFallback: "Abonelik",
@@ -1054,6 +1056,7 @@ export const tr = {
     warp: {
       needRegistration: "Bu mod geçerli bir WARP kaydı gerektirir",
       scanCancelled: "WARP taraması iptal edildi",
+      registrationOffline: "Cloudflare’e doğrudan ulaşılamıyor. WARP’ı kapatın, çalışan bir VPN’e bağlanın ve kaydı tekrar deneyin.",
     },
     diag: {
       emptyAnswer: "Boş yanıt",

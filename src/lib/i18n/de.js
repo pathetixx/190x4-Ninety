@@ -230,6 +230,7 @@ export const de = {
       dns: "DNS-Abfrage fehlgeschlagen. Servernamen prüfen.",
       tls: "TLS-Fehler. Passt die Adresse zum Serverzertifikat?",
       driver: "DNS-Erfassung mit WinDivert fehlgeschlagen. Treiber und Administratorrechte prüfen.",
+      delivery: "DoH hat geantwortet, aber Windows hat die DNS-Testantwort nicht erhalten. Prüfen Sie Netzwerkfilter und andere VPNs.",
       rejected: "Kein Server erreichbar. Bisherige Einstellungen bleiben erhalten.",
       title: "Sicheres DNS (DoH)",
       desc: "Sendet normale DNS-Anfragen (UDP/53) auch ohne Umgehung über HTTPS. Die Windows-Einstellungen bleiben unverändert.",
@@ -705,6 +706,7 @@ export const de = {
     cleanupFailDesc: "Die Bereinigung der Netzwerkkomponenten wurde nicht bestätigt",
     needSource: "Importiere zuerst eine Konfig oder ein Abo",
     warpUnreg: "WARP ist an, aber nicht registriert — Einstellungen → WARP → „Registrieren“",
+    warpUnverified: "Der Internetzugang über WARP konnte nicht bestätigt werden. Wählen Sie in den WARP-Einstellungen einen anderen Server.",
     serverSwitched: "Server gewechselt",
     switchErr: "Wechsel fehlgeschlagen: {err}",
     subFallback: "Abo",
@@ -1054,6 +1056,7 @@ export const de = {
     warp: {
       needRegistration: "Dieser Modus erfordert eine gültige WARP-Registrierung",
       scanCancelled: "Der WARP-Scan wurde abgebrochen",
+      registrationOffline: "Cloudflare ist direkt nicht erreichbar. Schalten Sie WARP aus, verbinden Sie sich mit einem funktionierenden VPN und wiederholen Sie die Registrierung.",
     },
     diag: {
       emptyAnswer: "Leere Antwort",

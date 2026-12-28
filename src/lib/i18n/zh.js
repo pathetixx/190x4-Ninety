@@ -226,6 +226,7 @@ export const zh = {
       dns: "DNS 查询失败。请检查服务器名称。",
       tls: "TLS 失败。请检查地址是否与服务器证书匹配。",
       driver: "无法通过 WinDivert 启动 DNS 拦截。请检查驱动程序和管理员权限。",
+      delivery: "DoH 已响应，但 Windows 未收到 DNS 测试回复。请检查网络过滤器和其他 VPN。",
       rejected: "没有可用的服务器。已保留原设置。",
       title: "安全 DNS (DoH)",
       desc: "即使关闭绕过功能，也会通过 HTTPS 发送常规 DNS 查询 (UDP/53)。Windows 设置保持不变。",
@@ -701,6 +702,7 @@ export const zh = {
     cleanupFailDesc: "无法确认网络组件已清理",
     needSource: "请先导入配置或订阅",
     warpUnreg: "WARP 已开启但未注册——设置 → WARP →“注册”",
+    warpUnverified: "无法确认是否能通过 WARP 访问互联网。请在 WARP 设置中尝试其他服务器。",
     serverSwitched: "已切换服务器",
     switchErr: "切换失败：{err}",
     subFallback: "订阅",
@@ -1046,6 +1048,7 @@ export const zh = {
     warp: {
       needRegistration: "此模式需要有效的 WARP 注册",
       scanCancelled: "WARP 扫描已取消",
+      registrationOffline: "无法直接连接到 Cloudflare。请关闭 WARP，连接到可用的 VPN，然后重新尝试注册。",
     },
     diag: {
       emptyAnswer: "响应为空",
