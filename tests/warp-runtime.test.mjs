@@ -61,7 +61,9 @@ test("explicit node rules and WARP over a proxy retain their outbound", () => {
     type: "domain", match: "suffix", values: ["example.org"], action: "node", target: { name: "Server" },
   }];
   const build = () => buildConfig({ options, source, mode: "tun", warpInfo }).config;
-  assert.ok(build().route.rules.some(r => r.domain_suffix?.includes("example.org") && r.outbound === "proxy"));
+  const rule = build().route.rules.find(r => r.domain_suffix?.[0] === "example.org");
+  assert.deepEqual(rule?.domain_suffix, ["example.org"]);
+  assert.equal(rule.outbound, "proxy");
   options.route.customRules[0].enabled = false;
   assert.equal(standaloneWarp(options), true);
   options.warp.mode = "chain";
