@@ -506,6 +506,23 @@ function routedBalancers(config) {
   return balancers.filter(b => used.has(b.tag));
 }
 
+// With only selective rules the first outbound can still be the default.
+// Only unconditional network rules for imported groups prove full coverage.
+function balancersCoverTraffic(rules, imported) {
+  const networks = new Set();
+  for (const rule of rules) {
+    if (!isPlainObject(rule) || !rule.balancerTag) continue;
+    if (!imported.has(rule.balancerTag)) return false;
+    if (Object.keys(rule).some(key => !["type", "ruleTag", "network", "balancerTag"].includes(key))) continue;
+    const values = Array.isArray(rule.network) ? rule.network : [rule.network];
+    for (const value of values) {
+      if (typeof value !== "string") continue;
+      for (const net of value.split(",")) networks.add(net.trim());
+    }
+  }
+  return networks.has("tcp") && networks.has("udp");
+}
+
 // Xray's WeightManager.findValue for one tag: the first matching cost wins, a zero
 // value takes the number from the matched text, no match keeps the default weight
 // (null). Computed here because the bridge renames tags, and the panel's patterns
@@ -749,6 +766,7 @@ export function parseXrayConfig(input) {
       // A broken hop must not resurface as an independent server after its
       // candidate was rejected. Explicitly routed standalone servers stay.
       const standalone = new Set(config.routing.rules.map(rule => rule?.outboundTag).filter(Boolean));
+      const imported = new Set();
       const hops = new Set();
       const ping = pingOf(config);
       for (const balancer of balancers) {
@@ -756,9 +774,14 @@ export function parseXrayConfig(input) {
         const group = balancerProfile(balancer, tagged, name, ping, rejected, hops);
         if (!group) continue;
         profiles.push(group);
+        imported.add(balancer.tag);
+        if (balancer.fallbackTag) standalone.add(balancer.fallbackTag);
         for (const tag of group.balancer.candidates) covered.add(tagged.get(tag));
       }
-      for (const tag of hops) {
+      // Panels reuse location templates with dormant relays and spare servers.
+      // Giving those the location's name would advertise unrelated exits.
+      const internal = balancersCoverTraffic(config.routing.rules, imported) ? tagged.keys() : hops;
+      for (const tag of internal) {
         if (!standalone.has(tag)) covered.add(tagged.get(tag));
       }
     }

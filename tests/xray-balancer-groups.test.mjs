@@ -196,6 +196,44 @@ test("import keeps both routed groups and a standalone server without exposing t
   }
 });
 
+test("a location with a catch-all balancer does not advertise unused outbounds as exits", () => {
+  const config = location("EU");
+  config.outbounds = [
+    vless("proxy", "main.example"),
+    vless("reserve", "backup.example", { dialerProxy: "via" }),
+    hysteria("via", "hop.example"),
+    hysteria("unused", "other.example"),
+    vless("spare", "spare.example"),
+  ];
+  const { profiles, skipped } = parseRemoteSubscription(JSON.stringify([config]));
+  assert.equal(skipped, 0);
+  assert.deepEqual(profiles.map(p => p.name), ["EU"]);
+  assert.deepEqual(profiles[0].balancer.members.map(o => o.tag), ["proxy", "reserve", "via"]);
+  assert.equal(strictPrivacyCandidates(profiles).length, 2);
+
+  const [rule] = config.routing.rules;
+  config.routing.rules = [{ ...rule, network: ["udp"] }, { ...rule, network: "tcp" }];
+  assert.deepEqual(parseXrayConfig(config).profiles, profiles);
+
+  config.routing.rules.unshift({ type: "field", domain: ["full:site.example"], outboundTag: "unused" });
+  config.routing.balancers[0].fallbackTag = "spare";
+  assert.deepEqual(parseXrayConfig(config).profiles.map(p => p.name), ["EU", "EU · unused", "EU · spare"]);
+});
+
+test("partial routing or an unsupported balancer preserves independent outbounds", () => {
+  const config = location("EU");
+  config.outbounds = [
+    vless("default", "default.example"), vless("proxy", "main.example"), vless("reserve", "backup.example"),
+  ];
+  const [rule] = config.routing.rules;
+  rule.domain = ["full:site.example"];
+  assert.deepEqual(parseXrayConfig(config).profiles.map(p => p.host), ["main.example", "default.example"]);
+  delete rule.domain;
+  config.routing.balancers.push({ tag: "other", selector: ["default"], strategy: { type: "unknown" } });
+  config.routing.rules.unshift({ type: "field", network: "udp", balancerTag: "other" });
+  assert.deepEqual(parseXrayConfig(config).profiles.map(p => p.host), ["main.example", "default.example"]);
+});
+
 test("invalid reserves, nested endpoints and broken relays are pruned before primary selection", () => {
   const config = location("DE", { selector: ["proxy"] });
   const badPrimary = vless("proxy", "bad.example");
