@@ -11,7 +11,7 @@
 
 import { awgHeaderRange, parseAwgHeader, profileProto, vlessEncryptionOf, vlessEncryptionValid } from "/lib/protocol-parsers.js";
 import { openvpnEndpointIssue } from "/lib/openvpn.js";
-import { XRAY_RAW_PROTOCOLS, XRAY_GROUP_STRATEGIES, XRAY_GROUP_MAX_MEMBERS, xrayChain } from "/lib/xray-group.js";
+import { XRAY_RAW_PROTOCOLS, XRAY_GROUP_STRATEGIES, XRAY_GROUP_MAX_MEMBERS, xrayBridgeSettings, xrayChain } from "/lib/xray-group.js";
 
 // The core decodes public_key strictly as base64url without padding and requires exactly
 // 32 bytes (X25519). Panels sometimes return the key in the regular alphabet or with "=" —
@@ -370,8 +370,7 @@ function computeNodeConfigIssue(node) {
   if (proto === "wireguard") return wireguardIssue(node);
   if (proto === "openvpn") return openvpnIssue(node);
 
-  // The core doesn't parse a ready Xray outbound: the xray bridge brings it up as is.
-  // We only check that inside there really is a server the bridge will accept.
+  // A malformed saved outbound must not prevent the shared Xray bridge from starting.
   if (proto === "xray") {
     const outbound = node.outbound;
     const protocol = String(outbound?.protocol || "").toLowerCase();
@@ -381,7 +380,7 @@ function computeNodeConfigIssue(node) {
     if (node.balancer !== undefined) {
       return node.balancer && typeof node.balancer === "object" ? xrayGroupIssue(node.balancer) : { code: "malformed" };
     }
-    return null;
+    return xrayBridgeSettings(outbound) ? null : { code: "malformed" };
   }
 
   if (proto === "vless" && normalizeFlow(node.flow) === null) {

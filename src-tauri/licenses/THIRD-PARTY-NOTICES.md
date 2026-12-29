@@ -44,7 +44,7 @@ The engine used for XHTTP connections.
 
 | | |
 | --- | --- |
-| Version | `v26.11.9` (commit `676eaf66f8f05d4d558ee7a74b4736623d3feeb9`) |
+| Version | `v26.12.22` (commit `cb0b20ee851d7fd68a903756b0c6ae3cd6486349`) |
 | Source | <https://github.com/XTLS/Xray-core> |
 | License | Mozilla Public License 2.0 |
 | Text | [`xray-core.txt`](./xray-core.txt) |

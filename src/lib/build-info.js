@@ -11,7 +11,7 @@ export const BUILD_INFO = {
   commit: "local",
   date: "—",
   core: "sing-box 1.14.3-ninety.8",
-  coreXray: "Xray 26.11.9",
+  coreXray: "Xray 26.12.22",
   channel: "Early access",
   platform: "Windows · x64",
   components: {

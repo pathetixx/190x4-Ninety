@@ -732,8 +732,8 @@ test("two-core: vmess+xhttp собирается как vmess, а не как vl
   });
   assert.ok(xray, "xray-конфиг должен собраться");
   assert.equal(xray.outbounds[0].protocol, "vmess");
-  assert.equal(xray.outbounds[0].settings.vnext[0].address, "vm.example.com");
-  assert.equal(xray.outbounds[0].settings.vnext[0].users[0].id, "vmess-uuid");
+  assert.equal(xray.outbounds[0].settings.address, "vm.example.com");
+  assert.equal(xray.outbounds[0].settings.id, "vmess-uuid");
   assert.equal(xray.outbounds[0].streamSettings.network, "xhttp");
   assert.equal(bridgeNeeds([vmess]).xray, 1);
   const bridge = config.outbounds.find((o) => o.tag === "proxy");

@@ -1,5 +1,5 @@
 // Shared by panel import, stored profile validation and strict server selection.
-import { hostForUri, isPlainObject } from "/lib/share-link.js";
+import { bareHost, hostForUri, isPlainObject } from "/lib/share-link.js";
 
 export const XRAY_RAW_PROTOCOLS = new Set(["vless", "vmess", "trojan", "shadowsocks", "hysteria"]);
 export const XRAY_GROUP_STRATEGIES = new Set(["leastload", "leastping", "random", "roundrobin"]);
@@ -41,6 +41,29 @@ export function xrayEndpoints(outbound) {
   return entries;
 }
 
+// Xray 26.12.22 removed vnext and servers. Keep the original panel data in
+// storage for stable profile identities, and flatten only the runtime copy.
+// A bridge outbound must represent a single endpoint and account.
+export function xrayBridgeSettings(outbound) {
+  const entries = xrayEndpoints(outbound);
+  if (entries.length !== 1) return null;
+  const [endpoint] = entries;
+  const settings = outbound.settings;
+  const protocol = String(outbound.protocol).toLowerCase();
+  let user;
+  if (settings.vnext) {
+    if (protocol !== "vless" && protocol !== "vmess") return null;
+    if (!Array.isArray(endpoint.users) || endpoint.users.length !== 1 || !isPlainObject(endpoint.users[0])) return null;
+    user = endpoint.users[0];
+  }
+  const flat = { ...settings, ...endpoint, ...user, address: bareHost(endpoint.address), port: Number(endpoint.port) };
+  delete flat.vnext;
+  delete flat.servers;
+  delete flat.users;
+  if (protocol === "vless" && !flat.encryption) flat.encryption = "none";
+  return flat;
+}
+
 // A candidate cannot be detached from a missing, invalid or cyclic relay.
 export function xrayChain(outbound, byTag, hops = null) {
   const chain = [];
@@ -52,7 +75,7 @@ export function xrayChain(outbound, byTag, hops = null) {
     if (next) hops?.add(next);
     const protocol = String(current.protocol || "").toLowerCase();
     if (protocol !== "freedom" || !chain.length) {
-      if (!XRAY_RAW_PROTOCOLS.has(protocol) || !xrayEndpoints(current).length) return null;
+      if (!XRAY_RAW_PROTOCOLS.has(protocol) || !xrayBridgeSettings(current)) return null;
     }
     chain.push(current);
     seen.add(current.tag);
