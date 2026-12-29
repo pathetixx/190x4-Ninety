@@ -170,13 +170,8 @@ jobs:
           test "$(git -C xray-core rev-parse HEAD)" = "$xray_sha"
           (
             cd xray-core
-            GOTOOLCHAIN=local go get github.com/klauspost/compress@v1.20.2
-            GOTOOLCHAIN=local go get github.com/andybalholm/brotli@v1.2.7
-            # GO-2026-6278: no tagged gorilla/websocket release has the fix; the exact
-            # fix commit is pinned, as in build.yml. Xray's own grpc 1.85.0 is not
-            # affected by GO-2026-6443, so it is no longer downgraded here.
+            # Mirror the WebSocket and DTLS overrides in build.yml.
             GOTOOLCHAIN=local go get github.com/gorilla/websocket@v1.5.4-0.20240701034025-d67f41855da4
-            GOTOOLCHAIN=local go get golang.org/x/net@v0.64.0
             GOTOOLCHAIN=local go get github.com/pion/dtls/v3@v3.1.16
             GOTOOLCHAIN=local go mod tidy
             CGO_ENABLED=0 GOTOOLCHAIN=local go build -trimpath -ldflags "-s -w -buildid=" -o "$tmpdir/xray" ./main
