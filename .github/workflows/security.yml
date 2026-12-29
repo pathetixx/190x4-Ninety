@@ -187,3 +187,4 @@ jobs:
             echo "govulncheck found no unallowlisted reachable function or method vulnerability in the built binary"
             jq -s -r '.[] | select(.finding?) | .finding | "module-only finding: \(.osv // "unknown")"' "$tmpdir/xray-vulns.json" | sort -u
           )
+          node --import ./tests/register.mjs scripts/emit-xray-sample.mjs | "$tmpdir/xray" run -test -c stdin:

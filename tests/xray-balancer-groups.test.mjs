@@ -220,6 +220,41 @@ test("a location with a catch-all balancer does not advertise unused outbounds a
   assert.deepEqual(parseXrayConfig(config).profiles.map(p => p.name), ["EU", "EU · unused", "EU · spare"]);
 });
 
+test("legacy Xray groups, hops and stored outbounds use flat runtime settings without rewriting profiles", () => {
+  const config = location("EU");
+  const proxy = vless("proxy", "one.example", { dialerProxy: "via" });
+  const user = { id: UUID, encryption: "none", flow: "xtls-rprx-vision" };
+  proxy.settings = { vnext: [{ address: "one.example", port: "443", users: [user] }] };
+  const relay = { address: "relay.example", port: 443, password: "example" };
+  const via = { tag: "via", protocol: "trojan", settings: { servers: [relay] } };
+  const reserve = { tag: "reserve", protocol: "vmess", settings: {
+    vnext: [{ address: "backup.example", port: 8443, users: [{ id: UUID, security: "auto" }] }],
+  } };
+  config.outbounds = [proxy, via, reserve];
+  const [group] = parseXrayConfig(config).profiles;
+  const standalone = {
+    proto: "xray", host: relay.address, port: relay.port,
+    outbound: { protocol: "shadowsocks", settings: { servers: [{ ...relay, method: "aes-256-gcm" }] } },
+  };
+  const nodes = [group, standalone];
+  const before = structuredClone(nodes);
+  const { xray } = buildConfig({ source: { kind: "sub", nodes }, mode: "proxy", xray: true });
+  const idle = buildIdleProbe(nodes.map((n, i) => ({ ...n, clashTag: nodeTag(i, n) })), DEFAULT_OPTIONS);
+  assert.deepEqual(idle.xray, xray);
+  assert.deepEqual(xray.outbounds.map(o => o.settings), [
+    { address: "one.example", port: 443, ...user }, relay,
+    { address: "backup.example", port: 8443, id: UUID, security: "auto" },
+    { ...relay, method: "aes-256-gcm" },
+  ]);
+  assert.equal(xray.outbounds[0].streamSettings.sockopt.dialerProxy, "g0.via");
+  assert.deepEqual(nodes, before);
+  const invalid = structuredClone(standalone);
+  invalid.outbound.settings.servers.push(relay);
+  assert.equal(nodeConfigIssue(invalid).code, "malformed");
+  reserve.settings.vnext[0].users.push({ id: "another" });
+  assert.equal(parseXrayConfig(config).skipped, 1);
+});
+
 test("partial routing or an unsupported balancer preserves independent outbounds", () => {
   const config = location("EU");
   config.outbounds = [
@@ -435,7 +470,7 @@ test("strict mode requires a real server and builds only that server and its cha
   assert.equal(buildConfig({ profile: node, mode: "proxy", xray: true }).xray.routing.balancers.length, 1);
 });
 
-test("strict bootstrap inspects only the chosen chain and refuses implicit endpoint rotation", () => {
+test("strict bootstrap inspects only the chosen chain and excludes ambiguous legacy endpoints", () => {
   const config = location("DE", { hosts: { ...allIpHosts, relay: "relay.example" } });
   config.outbounds[2].streamSettings.xhttpSettings = { extra: { downloadSettings: { address: "download.example" } } };
   config.outbounds[4].settings = { vnext: [allIpHosts.bridge, allIpHosts.relay].map(address => ({ address, port: 443 })) };
@@ -444,7 +479,8 @@ test("strict bootstrap inspects only the chosen chain and refuses implicit endpo
   for (const tag of ["reserve-3", "reserve-7"]) {
     assert.throws(() => strict(node, pin(node, tag)), { code: "STRICT_PRIVACY_BOOTSTRAP_UNSAFE" });
   }
-  assert.throws(() => strict(node, pin(node, "bridge")), { code: "STRICT_PRIVACY_NODE_UNAVAILABLE" });
+  assert.ok(!node.balancer.candidates.includes("bridge"));
+  assert.throws(() => strict(node, "node-stale"), { code: "STRICT_PRIVACY_NODE_UNAVAILABLE" });
 });
 
 test("a strict pin follows a reordered reserve, never a changed relay with the same tag", () => {

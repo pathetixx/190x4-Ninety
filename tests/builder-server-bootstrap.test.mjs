@@ -40,9 +40,9 @@ test("REALITY Vision по IP использует одинаковый мост 
     assert.equal(bridge.server_port, 32000 + index);
     assert.equal(idle.xray.inbounds[index].port, bridge.server_port);
     const { settings, streamSettings } = idle.xray.outbounds[index];
-    assert.deepEqual(settings.vnext, [{
-      address: row.host, port: 8443, users: [{ id: UUID, encryption: "none", flow: row.flow }],
-    }]);
+    assert.deepEqual(settings, {
+      address: row.host, port: 8443, id: UUID, encryption: "none", flow: row.flow,
+    });
     assert.equal(streamSettings.network, "raw");
     assert.equal(streamSettings.security, "reality");
     assert.deepEqual(streamSettings.realitySettings, {
@@ -75,7 +75,7 @@ test("идентификатор Vision вне формата Xray не меша
   const ids = [UUID, UUID.replaceAll("-", ""), "я".repeat(15), "я".repeat(16), `{${UUID}}`, "z".repeat(32)];
   const rows = ids.map((uuid, i) => ({ ...ip, uuid, clashTag: `node-${i}` }));
   const probe = buildIdleProbe(rows, DEFAULT_OPTIONS);
-  assert.deepEqual(probe.xray.outbounds.map(ob => ob.settings.vnext[0].users[0].id), ids.slice(0, 3));
+  assert.deepEqual(probe.xray.outbounds.map(ob => ob.settings.id), ids.slice(0, 3));
   assert.deepEqual(probe.outbounds.filter(ob => ob.type === "vless").map(ob => ob.uuid), ids.slice(3));
 });
 
@@ -120,7 +120,7 @@ test("VLESS с шифрованием на обычном TCP идёт чере�
   assert.equal(ob.type, "socks", "в sing-box остаётся локальный мост");
   const xo = xray.outbounds[0];
   assert.equal(xo.protocol, "vless");
-  assert.equal(xo.settings.vnext[0].users[0].encryption, "mlkem768x25519plus.native.0rtt.AAAA");
+  assert.equal(xo.settings.encryption, "mlkem768x25519plus.native.0rtt.AAAA");
   assert.equal(xo.streamSettings.network, "raw");
   assert.equal(xo.streamSettings.security, "reality");
 });

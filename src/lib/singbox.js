@@ -9,7 +9,7 @@ import { t } from "/lib/i18n/index.js";
 import { uid } from "/lib/uid.js";
 import { hashRuntimeValue, stableNodeId } from "/lib/runtime-identity.js";
 import { xrayGroupPaths } from "/lib/xray-config-import.js";
-import { xrayEndpoints } from "/lib/xray-group.js";
+import { xrayBridgeSettings, xrayEndpoints } from "/lib/xray-group.js";
 import { bareHost } from "/lib/share-link.js";
 import {
   resolveRuntimePrivacyPolicy,
@@ -1570,33 +1570,23 @@ function nodeToXrayOutbound(p, tag) {
     // A deep copy: the node object lives in storage and is shared by all builds,
     // while each build has its own tag. File fields are stripped here too: profiles
     // saved before this check may still contain them.
-    return { ...stripXrayFileFields(JSON.parse(JSON.stringify(p.outbound || {}))), tag };
+    const copy = stripXrayFileFields(JSON.parse(JSON.stringify(p.outbound)));
+    copy.settings = xrayBridgeSettings(copy);
+    return { ...copy, tag };
   }
+  const settings = { address: bareHost(p.host), port: Number(p.port) };
   if (proto === "trojan") {
-    return {
-      tag, protocol: "trojan",
-      settings: { servers: [{ address: p.host, port: p.port, password: p.password }] },
-      streamSettings: nodeToXrayStream(p),
-    };
+    settings.password = p.password;
+  } else if (proto === "vmess") {
+    settings.id = p.uuid;
+    settings.security = p.security || "auto";
+  } else {
+    settings.id = p.uuid;
+    settings.encryption = vlessEncryptionOf(p) || "none";
+    const flow = String(p.flow || "").trim();
+    if (flow) settings.flow = flow;
   }
-  if (proto === "vmess") {
-    // alterId>0 is legacy MD5 authentication, which current xray-core no longer
-    // has; we send 0, as all current panels do.
-    const user = { id: p.uuid, alterId: 0, security: p.security || "auto" };
-    return {
-      tag, protocol: "vmess",
-      settings: { vnext: [{ address: p.host, port: p.port, users: [user] }] },
-      streamSettings: nodeToXrayStream(p),
-    };
-  }
-  const user = { id: p.uuid, encryption: vlessEncryptionOf(p) || "none" };
-  const flow = String(p.flow || "").trim();
-  if (flow) user.flow = flow;
-  return {
-    tag, protocol: "vless",
-    settings: { vnext: [{ address: bareHost(p.host), port: Number(p.port), users: [user] }] },
-    streamSettings: nodeToXrayStream(p),
-  };
+  return { tag, protocol: proto, settings, streamSettings: nodeToXrayStream(p) };
 }
 
 // ── a location with the panel's balancer ───────────────
@@ -1665,10 +1655,7 @@ function xrayGroupBridge(node, idx) {
     const copy = stripXrayFileFields(JSON.parse(JSON.stringify(member)));
     copy.tag = rename(member.tag);
     delete copy.sendThrough;
-    for (const endpoint of xrayEndpoints(copy)) {
-      endpoint.address = bareHost(endpoint.address);
-      endpoint.port = Number(endpoint.port);
-    }
+    if (copy.protocol.toLowerCase() !== "freedom") copy.settings = xrayBridgeSettings(copy);
     const sockopt = copy.streamSettings?.sockopt;
     if (sockopt?.dialerProxy) sockopt.dialerProxy = rename(sockopt.dialerProxy);
     if (copy.proxySettings?.tag) copy.proxySettings.tag = rename(copy.proxySettings.tag);

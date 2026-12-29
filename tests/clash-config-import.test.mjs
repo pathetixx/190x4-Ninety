@@ -110,7 +110,7 @@ test("VLESS WebSocket and Reality survive config generation and the offline late
   assert.equal(reality.tls.reality.public_key, publicKey);
   assert.equal(reality.tls.reality.short_id, "00123456");
   const [bridged] = probe.xray.outbounds;
-  assert.equal(bridged.settings.vnext[0].users[0].flow, reality.flow);
+  assert.equal(bridged.settings.flow, reality.flow);
   assert.equal(bridged.streamSettings.realitySettings.publicKey, publicKey);
   assert.equal(bridged.streamSettings.realitySettings.shortId, "00123456");
 });
