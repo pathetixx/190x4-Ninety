@@ -3,7 +3,7 @@
 // strict mode must not let through clients that resolve the domain themselves.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { buildConfig, parseLink } from "/lib/singbox.js";
+import { bridgeNeeds, buildConfig, buildIdleProbe, nodeTag, parseLink } from "/lib/singbox.js";
 import { DEFAULT_OPTIONS } from "/lib/options.js";
 import { createStrictPrivacyPolicy } from "/lib/strict-privacy-policy.js";
 import { nodeConfigIssue } from "/lib/node-validation.js";
@@ -17,6 +17,67 @@ globalThis.localStorage = {
 
 const UUID = "11111111-2222-3333-4444-555555555555";
 const PBK = "Z84J2IelR9ch3k8VtlVhhs5ycBUlXA7wHBWcBrjqnAw";
+
+const vision = (host, type = "tcp", suffix = "") => parseLink(
+  `vless://${UUID}@${host}:8443?type=${type}&security=reality&flow=xtls-rprx-vision${suffix}`
+  + `&sni=cover.example&fp=firefox&pbk=${PBK}&sid=00ab&encryption=none`,
+);
+
+test("REALITY Vision по IP использует одинаковый мост Xray при подключении и замере", () => {
+  const ws = parseLink(`vless://${UUID}@ws.example:443?security=tls&type=ws`);
+  const nodes = [vision("192.0.2.1"), ws, vision("[2001:db8::1]", "raw", "-udp443")];
+  const rows = nodes.map((node, i) => ({ ...node, clashTag: nodeTag(i, node) }));
+  const bridgePorts = { xray: 32000 };
+  assert.deepEqual(bridgeNeeds(rows), { xray: 2, naive: 0, trusttunnel: 0 });
+  const live = buildConfig({ source: { kind: "sub", nodes }, mode: "tun", xray: true, bridgePorts });
+  const idle = buildIdleProbe(rows, DEFAULT_OPTIONS, bridgePorts);
+  assert.deepEqual(idle.xray, live.xray);
+  for (const [index, row] of [rows[0], rows[2]].entries()) {
+    const bridge = idle.outbounds.find(ob => ob.tag === row.clashTag);
+    assert.deepEqual(bridge, live.config.outbounds.find(ob => ob.tag === row.clashTag));
+    assert.equal(bridge.type, "socks");
+    assert.equal(bridge.server, "127.0.0.1");
+    assert.equal(bridge.server_port, 32000 + index);
+    assert.equal(idle.xray.inbounds[index].port, bridge.server_port);
+    const { settings, streamSettings } = idle.xray.outbounds[index];
+    assert.deepEqual(settings.vnext, [{
+      address: row.host, port: 8443, users: [{ id: UUID, encryption: "none", flow: row.flow }],
+    }]);
+    assert.equal(streamSettings.network, "raw");
+    assert.equal(streamSettings.security, "reality");
+    assert.deepEqual(streamSettings.realitySettings, {
+      serverName: "cover.example", fingerprint: "firefox", publicKey: PBK, shortId: "00ab",
+    });
+  }
+  assert.equal(idle.outbounds[1].transport.type, "ws");
+  assert.equal(live.config.outbounds.find(ob => ob.tag === rows[1].clashTag).transport.type, "ws");
+});
+
+test("мост Vision не меняет DNS доменных серверов и остальные транспорты", () => {
+  const ip = vision("192.0.2.1");
+  const domain = vision("vpn.example");
+  assert.equal(bridgeNeeds([
+    domain, { ...ip, security: "tls" }, { ...ip, flow: "" }, { ...ip, type: "grpc" },
+    { ...ip, proto: "trojan" },
+  ]).xray, 0);
+  const strict = buildConfig({
+    profile: domain, mode: "tun", xray: true,
+    runtimePolicy: createStrictPrivacyPolicy({ selectedNodeTag: null }),
+  });
+  assert.equal(strict.xray, null);
+  assert.equal(strict.config.outbounds.find(ob => ob.tag === "proxy").domain_resolver, "dns-direct");
+  const standalone = buildConfig({ profile: ip, mode: "proxy" });
+  assert.equal(standalone.config.outbounds.find(ob => ob.tag === "proxy").type, "vless");
+});
+
+test("идентификатор Vision вне формата Xray не мешает остальным серверам моста", () => {
+  const ip = vision("192.0.2.1");
+  const ids = [UUID, UUID.replaceAll("-", ""), "я".repeat(15), "я".repeat(16), `{${UUID}}`, "z".repeat(32)];
+  const rows = ids.map((uuid, i) => ({ ...ip, uuid, clashTag: `node-${i}` }));
+  const probe = buildIdleProbe(rows, DEFAULT_OPTIONS);
+  assert.deepEqual(probe.xray.outbounds.map(ob => ob.settings.vnext[0].users[0].id), ids.slice(0, 3));
+  assert.deepEqual(probe.outbounds.filter(ob => ob.type === "vless").map(ob => ob.uuid), ids.slice(3));
+});
 
 test("«адреса сайтов внутри туннеля»: адрес сервера резолвится прямым DNS, а не через сам сервер", () => {
   const opts = structuredClone(DEFAULT_OPTIONS);
