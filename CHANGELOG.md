@@ -6,6 +6,20 @@ Every release, newest first — the same notes the app shows in its update windo
 
 Все релизы, свежие сверху — те же заметки, что приложение показывает в окне обновления.
 
+## v0.29.3 — 2026-12-29
+
+## English
+
+- Fixed latency checks and connections for VLESS TCP servers that use REALITY Vision and an IP address.
+- Refresh your Xray subscriptions to remove extra servers that appeared under the wrong country in load-balanced locations.
+- Ninety now includes Xray 26.12.22 and automatically adapts saved profiles to the new format when you connect.
+
+## Русский
+
+- Для серверов VLESS TCP с REALITY Vision, указанных по IP-адресу, исправлены замеры задержки и подключение.
+- Обновите подписки Xray, чтобы из локаций с балансировкой исчезли лишние серверы с неверно указанной страной.
+- Встроенное ядро Xray обновлено до версии 26.12.22, а сохранённые профили автоматически адаптируются к новому формату при подключении.
+
 ## v0.29.2 — 2026-12-28
 
 ## English
