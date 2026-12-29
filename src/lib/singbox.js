@@ -30,6 +30,7 @@ import {
   normalizeRealityPublicKey,
   usableNodes,
   withoutPlaceholders,
+  xrayVlessIdValid,
 } from "/lib/node-validation.js";
 import { parseWireguardConf } from "/lib/protocol-parsers.js";
 import { parseOpenvpnConf } from "/lib/openvpn.js";
@@ -1344,7 +1345,7 @@ const XRAY_BRIDGE_BASE_PORT = 31100;
 const NAIVE_BRIDGE_BASE_PORT = 31200;
 const TT_BRIDGE_BASE_PORT = 31300;
 
-// How many loopback bridges the source needs — one port per xhttp/naive/TT
+// How many loopback bridges the source needs — one port per Xray/naive/TT
 // node. Using these counters main.js asks Rust (plan_bridge_ports) to pick
 // free bases with a bind probe: the default 31100+ may be taken by a foreign process, and
 // the bridge would die at startup. The result goes into buildConfig({ bridgePorts }).
@@ -1467,8 +1468,7 @@ function xrayFingerprint(raw) {
 }
 
 function nodeToXrayStream(p) {
-  // The bridge is brought up not only for xhttp: the core doesn't support mKCP at all, while xray does.
-  // Regular TCP (raw) goes here only for VLESS encryption, which the core doesn't have.
+  // Xray calls ordinary TCP "raw", including VLESS encryption and REALITY Vision.
   const network = p.type === "kcp" ? "kcp" : XRAY_RAW_TYPES.has(String(p.type || "")) ? "raw" : "xhttp";
   const ss = { network };
   const sec = p.tlsMode || p.security;
@@ -1478,7 +1478,7 @@ function nodeToXrayStream(p) {
       serverName: p.sni || "",
       fingerprint: xrayFingerprint(p.fp),
       publicKey: normalizeRealityPublicKey(p.pbk) || p.pbk || "",
-      shortId: p.sid || "",
+      shortId: String(p.sid || "").trim(),
     };
   } else if (sec === "tls") {
     ss.security = "tls";
@@ -1508,17 +1508,23 @@ const XRAY_BRIDGE_PROTOS = new Set(["vless", "vmess", "trojan"]);
 // Transports the core doesn't have: they're carried by the local xray, and sing-box
 // keeps a socks bridge.
 const XRAY_BRIDGE_TYPES = new Set(["xhttp", "kcp"]);
-// Regular TCP. Only VLESS with encryption goes through xray (see below).
 const XRAY_RAW_TYPES = new Set(["", "tcp", "raw"]);
 export function needsXrayBridge(node) {
+  const proto = profileProto(node);
   // A ready Xray outbound (a server that can't be expressed by a link: finalmask,
   // VLESS encryption) can't be brought up by the core at all — only by xray.
-  if (profileProto(node) === "xray") return true;
-  // VLESS encryption (ML-KEM, etc.) exists only in xray: the native sing-box
-  // outbound silently lost the field, and the node was dead without a single line in the log.
-  // Other transports with encryption are weeded out by link validation.
-  if (vlessEncryptionOf(node) && XRAY_RAW_TYPES.has(String(node?.type || ""))) return true;
-  return XRAY_BRIDGE_TYPES.has(node?.type) && XRAY_BRIDGE_PROTOS.has(profileProto(node));
+  if (proto === "xray") return true;
+  if (proto === "vless" && XRAY_RAW_TYPES.has(String(node?.type || ""))) {
+    // Only Xray supports VLESS encryption.
+    if (vlessEncryptionOf(node)) return true;
+    // Some REALITY Vision servers fail verification with sing-box but accept the
+    // same credentials with Xray. Keep domain endpoints on the native resolver
+    // so strict mode never needs a separate DNS lookup by Xray.
+    return (node?.tlsMode || node?.security) === "reality"
+      && normalizeFlow(node.flow) === "xtls-rprx-vision"
+      && isIpLiteral(node.host) && xrayVlessIdValid(node.uuid);
+  }
+  return XRAY_BRIDGE_TYPES.has(node?.type) && XRAY_BRIDGE_PROTOS.has(proto);
 }
 
 // DNS for the xray bridge. Without it xray resolves the server address with the Windows system
@@ -1583,11 +1589,12 @@ function nodeToXrayOutbound(p, tag) {
       streamSettings: nodeToXrayStream(p),
     };
   }
-  const user = { id: p.uuid, encryption: p.encryption || "none" };
-  if (p.flow) user.flow = p.flow;
+  const user = { id: p.uuid, encryption: vlessEncryptionOf(p) || "none" };
+  const flow = String(p.flow || "").trim();
+  if (flow) user.flow = flow;
   return {
     tag, protocol: "vless",
-    settings: { vnext: [{ address: p.host, port: p.port, users: [user] }] },
+    settings: { vnext: [{ address: bareHost(p.host), port: Number(p.port), users: [user] }] },
     streamSettings: nodeToXrayStream(p),
   };
 }
@@ -1766,7 +1773,7 @@ function buildNodeTransports(nodes, opts, { tagFor, pinServerResolver, xray, bri
     return ob;
   });
 
-  // Two-core bridge: xhttp nodes → local xray, sing-box keeps a socks bridge.
+  // Xray handles the selected transports behind one local SOCKS port per node.
   let xrayConfig = null;
   if (xray) {
     const xIn = [], xOut = [], xRules = [], xGroups = [];
@@ -1790,8 +1797,7 @@ function buildNodeTransports(nodes, opts, { tagFor, pinServerResolver, xray, bri
         xOut.push(nodeToXrayOutbound(n, outTag));
         xRules.push({ type: "field", inboundTag: [inTag], outboundTag: outTag });
       }
-      // A bridge instead of vless+xhttp; the outbound tag is kept — the selector/urltest
-      // reference it.
+      // Keep the outbound tag referenced by the selector and URL tests.
       vlessOutbounds[i] = {
         tag: vlessOutbounds[i].tag,
         type: "socks", server: "127.0.0.1", server_port: port, version: "5",

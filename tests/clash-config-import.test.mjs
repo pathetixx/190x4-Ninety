@@ -95,7 +95,7 @@ test("VLESS WebSocket and Reality survive config generation and the offline late
   assert.doesNotMatch(JSON.stringify(config), /Custom|provider\.example|dns\.example|0\.0\.0\.0:1234/);
   const probe = buildIdleProbe(nodes.map((n, i) => ({ ...n, clashTag: "n" + i })), DEFAULT_OPTIONS, []);
   for (const { outbounds } of [config, probe]) {
-    const [ws, reality] = outbounds.filter(node => node.type === "vless");
+    const ws = outbounds.find(node => node.transport?.type === "ws");
     assert.equal(ws.tls.server_name, "tls.example");
     assert.equal(ws.tls.utls.fingerprint, "firefox");
     assert.ok(!ws.tls.insecure);
@@ -104,10 +104,15 @@ test("VLESS WebSocket and Reality survive config generation and the offline late
       type: "ws", path: "/ws?value=a+b", headers: { Host: "cdn.example" },
       max_early_data: 2048, early_data_header_name: "Sec-WebSocket-Protocol",
     });
-    assert.equal(reality.flow, "xtls-rprx-vision");
-    assert.equal(reality.tls.reality.public_key, publicKey);
-    assert.equal(reality.tls.reality.short_id, "00123456");
   }
+  const reality = config.outbounds.find(node => node.tls?.reality);
+  assert.equal(reality.flow, "xtls-rprx-vision");
+  assert.equal(reality.tls.reality.public_key, publicKey);
+  assert.equal(reality.tls.reality.short_id, "00123456");
+  const [bridged] = probe.xray.outbounds;
+  assert.equal(bridged.settings.vnext[0].users[0].flow, reality.flow);
+  assert.equal(bridged.streamSettings.realitySettings.publicKey, publicKey);
+  assert.equal(bridged.streamSettings.realitySettings.shortId, "00123456");
 });
 
 test("Clash JSON maps protocol-specific credentials, transports, TLS and port hopping", () => {

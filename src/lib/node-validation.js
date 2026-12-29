@@ -339,10 +339,21 @@ function shadowsocks2022KeysValid(password, keyBytes) {
   return String(password || "").split(":").every((key) => strictBase64Length(key) === keyBytes);
 }
 
+function plainUuidValid(s) {
+  return /^[0-9a-f]{32}$/i.test(s) || /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(s);
+}
+
+// Xray accepts unwrapped UUIDs and custom VLESS identifiers up to 30 bytes.
+// One incompatible ID would prevent the entire shared bridge from starting.
+export function xrayVlessIdValid(id) {
+  return typeof id === "string" && id.length > 0
+    && (plainUuidValid(id) || new TextEncoder().encode(id).length <= 30);
+}
+
 // The core accepts gofrs/uuid forms: with hyphens, without them, in braces and urn:uuid:.
 function uuidValid(raw) {
   const s = String(raw || "").trim().toLowerCase().replace(/^urn:uuid:/, "").replace(/^\{(.*)\}$/, "$1");
-  return /^[0-9a-f]{32}$/.test(s) || /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(s);
+  return plainUuidValid(s);
 }
 
 function computeNodeConfigIssue(node) {
