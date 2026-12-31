@@ -113,6 +113,13 @@ function restorePendingResume() {
   try { localStorage.setItem(STORAGE_KEYS.updateResume, pendingResumeValue); } catch {}
 }
 
+// An incomplete recovery must survive another launch without blocking all
+// future saves. Only the exact journal seen after startup can be carried over.
+let resumableJournal = null;
+export function preservePendingUpdate() {
+  try { resumableJournal = localStorage.getItem(STORAGE_KEYS.updateResume); } catch {}
+}
+
 export function backupNow({ includeUpdateResume = false, strict = false } = {}) {
   if (backupsPaused) {
     return strict ? Promise.reject(new Error("state recovery incomplete")) : Promise.resolve();
@@ -129,12 +136,13 @@ export function backupNow({ includeUpdateResume = false, strict = false } = {}) 
         const current = localStorage.getItem(STORAGE_KEYS.updateResume);
         if (current != null) {
           pendingResumeValue = current;
-          return;
+          if (current !== resumableJournal) return;
+          includeUpdateResume = true;
         }
       } catch {}
       // The journal existed in this OTA session but has now been deleted by RuntimeReady:
       // the next write must strictly record its absence on disk.
-      closingResume = pendingResumeValue != null;
+      closingResume = !includeUpdateResume && pendingResumeValue != null;
     }
     // The profile storage failed: memory holds incomplete data, and the cause may
     // go away on its own. A snapshot would overwrite the working copy and within two writes push out
@@ -163,6 +171,7 @@ export function backupNow({ includeUpdateResume = false, strict = false } = {}) 
         pendingResumeValue = snap[STORAGE_KEYS.updateResume] ?? pendingResumeValue;
       } else if (closingResume) {
         pendingResumeValue = null;
+        resumableJournal = null;
       }
     } catch (e) {
       if (closingResume) restorePendingResume();
@@ -189,6 +198,7 @@ export function backupNow({ includeUpdateResume = false, strict = false } = {}) 
 // Before OTA we save a single snapshot of the profile and the session resume flag. The flag itself
 // is one-time: main.js deletes it right after the next successful start.
 export function backupForUpdate() {
+  resumableJournal = null;
   return backupNow({ includeUpdateResume: true, strict: true });
 }
 

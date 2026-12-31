@@ -39,6 +39,12 @@ globalThis.window = {
 
 const { setDpiVpnMode } = await import("/lib/dpi-view.js");
 
+test("session fallback updates DPI mode without resuming privileged engines", async () => {
+  await setDpiVpnMode("tun");
+  assert.equal(await setDpiVpnMode("systemProxy", { deferResume: true }), true);
+  assert.equal(calls.filter(c => ["dpi_start", "dpi_doh_start", "relaunch_elevated"].includes(c)).length, 0);
+});
+
 test("bootstrap TUN не запускает DPI, явная reevaluate делает один resume", async () => {
   setDpiVpnMode("tun");
   await new Promise((resolve) => setImmediate(resolve));

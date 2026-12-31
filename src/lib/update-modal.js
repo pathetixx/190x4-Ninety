@@ -63,6 +63,24 @@ export function clearUpdateJournal(storage = localStorage) {
   }
 }
 
+export function readUpdateResume(storage = localStorage) {
+  try {
+    const raw = storage.getItem(RESUME_KEY);
+    if (!raw) return storage.getItem("ninety.dpi.resumeAfterUpdate") === "1" ? { vpn: true, dpi: true } : null;
+    const journal = JSON.parse(raw);
+    return journal?.schemaVersion === 2 ? { ...journal.desired, journal } : journal;
+  } catch { return null; }
+}
+
+export async function confirmUpdateResume(resume, { invoke, vpnReady, tun, splitDiscord, isCurrent }, storage = localStorage) {
+  if (!resume || (resume.vpn && !vpnReady)) return false;
+  const dpiReady = !resume.dpi || (tun && !splitDiscord) || await invoke("dpi_running");
+  const doh = resume.doh && !tun ? await invoke("dpi_doh_status") : null;
+  const dohReady = !resume.doh || tun || (!!doh && !doh.failed);
+  if (!isCurrent() || JSON.stringify(readUpdateResume(storage)) !== JSON.stringify(resume)) return false;
+  return resumeRuntimeReady(resume.journal || resume, { vpnReady, dpiReady, dohReady }, storage);
+}
+
 export function resumeRuntimeReady(resume, { vpnReady, dpiReady, dohReady }, storage = globalThis.localStorage) {
   const desired = resume?.schemaVersion === 2 ? resume.desired : resume;
   const ready = (!desired?.vpn || vpnReady === true) && (!desired?.dpi || dpiReady === true)

@@ -9,12 +9,19 @@ export function startupConnectRequested({ setting, lastState }) {
   return false;
 }
 
-export function startupRuntimePlan({ autoconnect, resume, dpiEnabled, dohEnabled, mode, tunSplitDiscord }) {
+export async function useStartupProxy({ strict, setSessionMode, applyModeToUI }) {
+  if (strict) return false;
+  setSessionMode("systemProxy");
+  await applyModeToUI("systemProxy", { deferResume: true });
+  return true;
+}
+
+export function startupRuntimePlan({ autoconnect, resume, dpiEnabled, dohEnabled, mode, tunSplitDiscord, elevationDenied = false }) {
   const vpnWanted = !!autoconnect || !!resume?.vpn;
   const tunWanted = mode === "tun";
   const dpiPaused = tunWanted && !tunSplitDiscord;
-  const dpiWanted = !!dpiEnabled && !dpiPaused;
-  const dohWanted = !!dohEnabled && !tunWanted;
+  const dpiWanted = !!dpiEnabled && !dpiPaused && !elevationDenied;
+  const dohWanted = !!dohEnabled && !tunWanted && !elevationDenied;
   return {
     vpnWanted,
     tunWanted,

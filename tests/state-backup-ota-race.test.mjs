@@ -31,7 +31,8 @@ globalThis.window = {
   },
 };
 
-const { backupForUpdate, backupSoon } = await import("/lib/state-backup.js");
+const { backupForUpdate, backupSoon, backupNow, preservePendingUpdate } = await import("/lib/state-backup.js");
+const { buildUpdateJournal, confirmUpdateResume, persistUpdateJournal, readUpdateResume } = await import("/lib/update-modal.js");
 
 test("delayed background backup cannot overwrite the OTA resume snapshot", async () => {
   localStorage.setItem("ninety.options.v1", "{}");
@@ -47,4 +48,34 @@ test("delayed background backup cannot overwrite the OTA resume snapshot", async
 
   assert.equal(saveCalls, afterStrictSave);
   assert.deepEqual(JSON.parse(savedSnapshot)["ninety.update.resume"], JSON.stringify({ vpn: true, dpi: false }));
+});
+
+test("VPN alone cannot retire a pending DPI and DoH resume or block future backups", async () => {
+  const key = "ninety.update.resume";
+  persistUpdateJournal(buildUpdateJournal({ vpn: true, dpi: true, doh: true }));
+  await backupForUpdate();
+  const resume = readUpdateResume();
+  let dpi = false, doh = null, current = true;
+  const finish = () => confirmUpdateResume(resume, {
+    vpnReady: true, tun: false, isCurrent: () => current,
+    invoke: async command => command === "dpi_running" ? dpi : doh,
+  });
+  assert.equal(await finish(), false);
+  preservePendingUpdate();
+  localStorage.setItem("ninety.theme", "dark");
+  await backupNow();
+  assert.ok(localStorage.getItem(key));
+  assert.equal(JSON.parse(savedSnapshot)[key], localStorage.getItem(key));
+  assert.equal(JSON.parse(savedSnapshot)["ninety.theme"], "dark");
+  dpi = true;
+  doh = { failed: true };
+  assert.equal(await finish(), false);
+  doh.failed = false;
+  current = false;
+  assert.equal(await finish(), false);
+  current = true;
+  assert.equal(await finish(), true);
+  await backupNow();
+  assert.equal(localStorage.getItem(key), null);
+  assert.equal(JSON.parse(savedSnapshot)[key], undefined);
 });

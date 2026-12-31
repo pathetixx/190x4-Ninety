@@ -1,6 +1,21 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { startupConnectRequested, startupRuntimePlan } from "../src/lib/startup-runtime-policy.js";
+import { startupConnectRequested, startupRuntimePlan, useStartupProxy } from "../src/lib/startup-runtime-policy.js";
+
+test("fallback updates the session and UI together and respects denied elevation", async () => {
+  const changes = [];
+  const deps = {
+    setSessionMode: mode => changes.push(mode),
+    applyModeToUI: async (mode, options) => changes.push([mode, options]),
+  };
+  assert.equal(await useStartupProxy({ strict: true, ...deps }), false);
+  assert.deepEqual(changes, []);
+  assert.equal(await useStartupProxy({ strict: false, ...deps }), true);
+  assert.deepEqual(changes, ["systemProxy", ["systemProxy", { deferResume: true }]]);
+  assert.deepEqual(startupRuntimePlan({
+    autoconnect: true, mode: changes[0], dpiEnabled: true, dohEnabled: true, elevationDenied: true,
+  }), { vpnWanted: true, tunWanted: false, dpiWanted: false, dohWanted: false, shouldRun: true });
+});
 
 test("DPI восстанавливается после обычного запуска приложения", () => {
   const plan = startupRuntimePlan({ autoconnect: false, resume: null, dpiEnabled: true, mode: "systemProxy" });

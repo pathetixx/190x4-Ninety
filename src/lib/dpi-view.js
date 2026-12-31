@@ -2373,7 +2373,7 @@ export function setDpiVpnMode(mode, options = {}) {
   return queueDpiModeChange(() => applyDpiVpnMode(mode, options));
 }
 
-async function applyDpiVpnMode(mode, { reevaluate = false } = {}) {
+async function applyDpiVpnMode(mode, { reevaluate = false, deferResume = false } = {}) {
   if (!mode) return false;
   const prev = S.vpnMode;
   const prepared = enteringTun;
@@ -2384,7 +2384,7 @@ async function applyDpiVpnMode(mode, { reevaluate = false } = {}) {
   if (mode === "tun") {
     if (splitDiscordActive()) return reevaluate ? resumeEngineAfterTun() : true;
     if (["running", "starting", "error"].includes(S.base)) return pauseEngineForTun();
-  } else if (prev === "tun" || prepared) {
+  } else if (!deferResume && (prev === "tun" || prepared)) {
     const engineOk = await resumeEngineAfterTun();
     const dnsOk = !S.dohEnabled || await configureDoh(true);
     return engineOk && dnsOk;

@@ -34,7 +34,7 @@ import {
 import { createSubscriptionAutoRefresh } from "/lib/subscription-auto-refresh.js";
 import { prepareManualRefresh } from "/lib/subscription-manual-refresh.js";
 import { loadOptions, getOptionsSnapshot, saveOptions, takeLegacyLanCredentials, updateOption } from "/lib/options.js";
-import { backupForUpdate, backupNow, backupSoon, recoverOnLaunch } from "/lib/state-backup.js";
+import { backupForUpdate, backupNow, backupSoon, preservePendingUpdate, recoverOnLaunch } from "/lib/state-backup.js";
 import { mountSettings } from "/lib/settings-view.js";
 import { pathNeedsRestart } from "/lib/restart-policy.js";
 import { a11ySwitch } from "/lib/switch-a11y.js";
@@ -44,7 +44,7 @@ import { openConfirmModal } from "/lib/confirm-modal.js";
 import { usableNodes } from "/lib/node-validation.js";
 import { clearNodeQuarantine, matchCoreOutboundRejection, quarantineNode } from "/lib/node-quarantine.js";
 import { isAvailable as updaterAvailable, checkForUpdate } from "/lib/updater.js";
-import { openUpdateModal, resumeRuntimeReady, shouldSkip as updateShouldSkip } from "/lib/update-modal.js";
+import { openUpdateModal, confirmUpdateResume, readUpdateResume, shouldSkip as updateShouldSkip } from "/lib/update-modal.js";
 import { planUpdateNotice, UPDATE_NOTICE } from "/lib/update-notice.js";
 import { mountAddModal, openAddModal } from "/lib/add-modal.js";
 import { openEditSubscription, openEditProfile } from "/lib/edit-modal.js";
@@ -115,7 +115,7 @@ import { createLatestWinsReconnectQueue } from "/lib/reconnect-queue.js";
 import { shouldShowOnboarding } from "/lib/onboarding-state.js";
 import { getRememberedProxySelection, manualProxySelection, pinVerifiedSubscriptionNode, rememberProxySelection, restoreRememberedProxySelection } from "/lib/proxy-selection.js";
 import { disableSystemProxy, enableSystemProxy } from "/lib/system-proxy-runtime.js";
-import { startupConnectRequested, startupRuntimePlan } from "/lib/startup-runtime-policy.js";
+import { startupConnectRequested, startupRuntimePlan, useStartupProxy } from "/lib/startup-runtime-policy.js";
 import { persistDpiIntentForRelaunch } from "/lib/dpi-elevation-intent.js";
 import { prepareStrictPrivacyRuntime } from "/lib/strict-privacy-policy.js";
 import {
@@ -327,7 +327,7 @@ const warpSwitch = document.getElementById("warp-switch");
 // Mode hints live in the i18n catalog (mode.hint.*) — taken via t() on apply.
 const MODE_KEYS = ["proxy", "systemProxy", "tun"];
 
-function applyModeToUI(m) {
+function applyModeToUI(m, options) {
   if (modeSeg) {
     modeSeg.querySelectorAll(".seg__btn").forEach((x) => {
       const active = x.dataset.mode === m;
@@ -337,7 +337,7 @@ function applyModeToUI(m) {
   }
   if (modeHint) modeHint.innerHTML = t("mode.hint." + (MODE_KEYS.includes(m) ? m : "systemProxy"));
   // DPI bypass listens to the mode: entering TUN → pause, leaving → restore.
-  void setDpiVpnMode(m);
+  return setDpiVpnMode(m, options);
 }
 // The strict policy never exists in proxy/systemProxy: we restore
 // a consistent mode before the first render and the runtime bootstrap.
@@ -3384,16 +3384,8 @@ function setState(next, opts = {}) {
     // The update endpoints became reachable through the tunnel — finish the check if direct
     // checks didn't go through (with some ISPs gitlab/github are cut when accessed directly).
     updateCheckIfStale();
-    // The session resume journal after OTA is one-time: any confirmed
-    // connection closes it. Otherwise after a failed auto-resume it lived until
-    // the next successful launch and all that time silently disabled regular
-    // state backups (backupNow skips the write while it exists).
-    try {
-      if (localStorage.getItem("ninety.update.resume") != null
-          || localStorage.getItem("ninety.dpi.resumeAfterUpdate") != null) {
-        void markUpdateRuntimeReady().catch(() => {});
-      }
-    } catch {}
+    // During bootstrap the auxiliary services have not been started yet.
+    if (!networkBootstrapInProgress && !updateInstalling) void finishPendingUpdate(readUpdateResume());
     // Wizard: connected — move on to the final step.
     if (wizardActive && wizardStepNum === 2) showOnbStep(3);
     maybeAutoLaunchProtectedBrowser();
@@ -4196,6 +4188,8 @@ async function disconnectNetwork({ epoch, userInitiated = false } = {}) {
   setState("idle");
   if (userInitiated) {
     rememberVpnLastState("off");
+    // A confirmed manual disconnect supersedes the pending VPN restart.
+    if (!updateInstalling && readUpdateResume()?.vpn) void markUpdateRuntimeReady().catch(() => {});
     protectedBrowserAutoLaunched = false;
     toast(t("conn.disconnected"), "info", 2000, { group: "conn", desc: t("conn.disconnectedDesc") });
     notify(t("conn.notifyDisconnected"), t("conn.notifyDisconnectedBody"));
@@ -4474,20 +4468,7 @@ async function autostartNetworkRuntime() {
     // writes what was up (ninety.update.resume = {vpn,dpi}) — we use it
     // to restore the session. The legacy key ninety.dpi.resumeAfterUpdate was written by versions
     // ≤0.1.88 (DPI only); we still read it for a release or two with the old semantics.
-    const resume = (() => {
-      try {
-        const raw = localStorage.getItem("ninety.update.resume");
-        if (raw) {
-          const journal = JSON.parse(raw);
-          return journal?.schemaVersion === 2
-            ? { ...journal.desired, journal }
-            : journal;
-        }
-        return localStorage.getItem("ninety.dpi.resumeAfterUpdate") === "1"
-          ? { vpn: true, dpi: true }
-          : null;
-      } catch { return null; }
-    })();
+    const resume = readUpdateResume();
     const launchAutoconnect = await invoke("should_autoconnect");
     // A regular launch: connecting per the "On launch" setting. Autostart at
     // Windows sign-in and a restart for connecting decide on their own (the flags above).
@@ -4500,34 +4481,29 @@ async function autostartNetworkRuntime() {
     const autoconnect = launchAutoconnect || settingAutoconnect;
     // Both an unelevated manual launch and a declined UAC prompt can use
     // the session fallback only when the user has not required strict TUN.
-    const fallbackToSystemProxy = () => {
-      if (strictPrivacyRequested()) {
-        toast(t("privacyToast.enableCancelled"), "warn", 6000, { group: "conn" });
-        return false;
-      }
-      setSessionMode("systemProxy");
-      return true;
+    const fallbackToSystemProxy = async () => {
+      const applied = await useStartupProxy({ strict: strictPrivacyRequested(), setSessionMode, applyModeToUI });
+      if (!applied) toast(t("privacyToast.enableCancelled"), "warn", 6000, { group: "conn" });
+      return applied;
     };
     if (settingAutoconnect && getMode() === "tun" && !(await invoke("is_elevated"))) {
-      if (!fallbackToSystemProxy()) return;
+      if (!(await fallbackToSystemProxy())) return;
       toast(t("elev.tunSkippedOnStart"), "warn", 6000, { group: "conn" });
     }
-    const mode = getMode();
-    const splitDiscord = mode === "tun"
-      && !strictPrivacyRequested()
-      && !!loadOptions()?.route?.tunSplitDiscord;
-    const plan = startupRuntimePlan({
+    const planForSession = (elevationDenied = false) => startupRuntimePlan({
       autoconnect,
       resume,
       dpiEnabled: localStorage.getItem("ninety.dpi.enabled") === "true",
       dohEnabled: localStorage.getItem(STORAGE_KEYS.dpiDohEnabled) === "true",
-      mode,
-      tunSplitDiscord: splitDiscord,
+      mode: getMode(),
+      tunSplitDiscord: !strictPrivacyRequested() && !!loadOptions()?.route?.tunSplitDiscord,
+      elevationDenied,
     });
+    let plan = planForSession();
     if (!plan.shouldRun) return;
-    const { vpnWanted, tunWanted, dpiWanted, dohWanted } = plan;
+    const { vpnWanted, tunWanted } = plan;
     // Elevation for TUN — only if we're actually going to bring up the VPN.
-    if (((tunWanted && vpnWanted) || dpiWanted || dohWanted) && !(await invoke("is_elevated"))) {
+    if (((tunWanted && vpnWanted) || plan.dpiWanted || plan.dohWanted) && !(await invoke("is_elevated"))) {
       if (tunWanted) setMode("tun"); // the restarted admin instance will come up in TUN
       // Only DPI bypass — without the VPN: otherwise every launch of such a user without
       // rights ended with the tunnel up.
@@ -4540,10 +4516,11 @@ async function autostartNetworkRuntime() {
       // "won't connect". We drop down to a mode that works without rights.
       // Only for this session: the refusal applied to one launch, not to choosing TUN.
       if (tunWanted && getMode() === "tun") {
-        if (!fallbackToSystemProxy()) return;
+        if (!(await fallbackToSystemProxy())) return;
         console.warn("elevation refused: autostart falls back to system proxy");
         toast(t("elev.tunCancelled"), "warn", 6000, { group: "conn" });
       }
+      plan = planForSession(true);
     }
 
     // The second snapshot after reconcile is the last fail-safe before the start:
@@ -4581,18 +4558,29 @@ async function autostartNetworkRuntime() {
     if (state !== "connected") await clearVpnNodeExclusion();
     // DPI is started only after the VPN bootstrap finishes. The endpoint first
     // goes into the managed exclusion, the backend creates the empty files itself anyway.
-    if (dpiWanted) {
+    if (plan.dpiWanted) {
       if (state === "connected") await excludeVpnNode(activeNodeForDisplay()?.host);
       await autostartDpiIfEnabled();
     }
-    const dohReady = !dohWanted || await autostartDohIfEnabled();
-    if (resume) {
-      const vpnReady = !resume.vpn || state === "connected" || await invoke("singbox_running");
-      const dpiReady = !resume.dpi
-        || (tunWanted && !splitDiscord)
-        || (dpiWanted && await invoke("dpi_running"));
-      if (resumeRuntimeReady(resume.journal || resume, { vpnReady, dpiReady, dohReady })) await markUpdateRuntimeReady();
-    }
+    if (plan.dohWanted) await autostartDohIfEnabled();
+    await finishPendingUpdate(resume);
+}
+
+async function finishPendingUpdate(resume) {
+  if (!resume || updateInstalling) return;
+  const epoch = networkIntent.epoch();
+  const mode = getMode();
+  try {
+    const ready = await confirmUpdateResume(resume, {
+      invoke, vpnReady: state === "connected", tun: mode === "tun",
+      splitDiscord: !strictPrivacyRequested() && !!loadOptions()?.route?.tunSplitDiscord,
+      isCurrent: () => !updateInstalling && networkIntent.epoch() === epoch && getMode() === mode
+        && (!resume.vpn || state === "connected"),
+    });
+    if (ready) await markUpdateRuntimeReady();
+  } catch {
+    console.warn("update recovery confirmation failed");
+  }
 }
 
 const bootstrapCoordinator = createBootstrapCoordinator({
@@ -4620,6 +4608,8 @@ const bootstrapCoordinator = createBootstrapCoordinator({
           preserveKillSwitch: killSwitchMustSurviveRuntimeStop(),
         });
       }
+    } finally {
+      preservePendingUpdate();
     }
   },
   setBusy: (busy) => {
