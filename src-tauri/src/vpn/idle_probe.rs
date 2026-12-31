@@ -215,11 +215,9 @@ impl Engines {
     }
 
     fn start_bridge(&mut self, app: &AppHandle, spec: &SidecarSpec) -> Result<(), &'static str> {
-        // Only these two clients require a file. Use the existing config directory
-        // and stale-bridge cleanup convention, never a live session's filename.
+        // Probe names must never collide with a live session's config.
         let (bin, ext, body) = bridge_config(spec)?;
-        let dir = crate::app_paths::config_dir(app).map_err(|_| FAILED)?;
-        std::fs::create_dir_all(&dir).map_err(|_| FAILED)?;
+        let dir = super::runtime_config_dir(app).map_err(|_| FAILED)?;
         let path = dir.join(format!(
             "{}-probe-{}.{ext}",
             spec.kind,

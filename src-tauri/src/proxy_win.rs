@@ -40,6 +40,7 @@ const NINETY_KEY: &str = r"Software\Ninety";
 const PROXY_OVERRIDE: &str = "localhost;127.*;10.*;172.16.*;172.17.*;172.18.*;172.19.*;172.20.*;172.21.*;172.22.*;172.23.*;172.24.*;172.25.*;172.26.*;172.27.*;172.28.*;172.29.*;172.30.*;172.31.*;192.168.*;<local>";
 const PROXY_OVERRIDE_LOOPBACK_ONLY: &str = "localhost;127.*";
 static PROXY_NOTIFY_IN_FLIGHT: AtomicBool = AtomicBool::new(false);
+static PROXY_SETTINGS_LOCK: Mutex<()> = Mutex::new(());
 static PROXY_NOTIFY_REQUESTED: AtomicU64 = AtomicU64::new(0);
 static PROXY_NOTIFY_APPLIED: AtomicU64 = AtomicU64::new(0);
 static AUTOSTART_LOCK: OnceLock<Mutex<()>> = OnceLock::new();
@@ -275,15 +276,23 @@ fn read_proxy_snapshot(nk: &RegKey) -> Option<ProxySnapshot> {
     })
 }
 
+fn optional_registry_value<T>(value: std::io::Result<T>) -> Result<Option<T>, String> {
+    match value {
+        Ok(v) => Ok(Some(v)),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(format!("read proxy settings: {e}")),
+    }
+}
+
 fn capture_proxy_settings(inet: &RegKey) -> Result<ProxySnapshot, String> {
-    let enable: u32 = inet.get_value("ProxyEnable").unwrap_or(0);
+    let enable: u32 = optional_registry_value(inet.get_value("ProxyEnable"))?.unwrap_or(0);
     if enable > 1 {
         return Err(format!("unexpected ProxyEnable={enable}"));
     }
     Ok(ProxySnapshot {
         enable,
-        server: inet.get_value::<String, _>("ProxyServer").ok(),
-        proxy_override: inet.get_value::<String, _>("ProxyOverride").ok(),
+        server: optional_registry_value(inet.get_value("ProxyServer"))?,
+        proxy_override: optional_registry_value(inet.get_value("ProxyOverride"))?,
     })
 }
 
@@ -355,14 +364,67 @@ fn restore_optional_string(key: &RegKey, name: &str, value: Option<&str>) -> Res
     }
 }
 
+#[derive(Clone, Copy)]
+enum RestoreStep {
+    Enable,
+    Override,
+    Server,
+}
+
+fn restore_order(snapshot: &ProxySnapshot) -> [RestoreStep; 3] {
+    use RestoreStep::*;
+    // Keep the owned endpoint recognizable until all dependent fields are
+    // ready. Never activate a dormant address, even for one registry write.
+    if snapshot.enable == 0 {
+        [Enable, Override, Server]
+    } else {
+        [Override, Server, Enable]
+    }
+}
+
 fn restore_proxy_settings(inet: &RegKey, snapshot: &ProxySnapshot) -> Result<(), String> {
-    restore_optional_string(inet, "ProxyServer", snapshot.server.as_deref())?;
-    restore_optional_string(inet, "ProxyOverride", snapshot.proxy_override.as_deref())?;
-    // ProxyEnable is the commit marker visible to WinINet. Restore all
-    // dependent values first so a partial registry failure never activates a
-    // half-restored proxy configuration.
-    inet.set_value("ProxyEnable", &snapshot.enable)
-        .map_err(|e| format!("restore ProxyEnable: {e}"))
+    for step in restore_order(snapshot) {
+        match step {
+            RestoreStep::Enable => inet
+                .set_value("ProxyEnable", &snapshot.enable)
+                .map_err(|e| format!("restore ProxyEnable: {e}"))?,
+            RestoreStep::Override => {
+                restore_optional_string(inet, "ProxyOverride", snapshot.proxy_override.as_deref())?;
+            }
+            RestoreStep::Server => {
+                restore_optional_string(inet, "ProxyServer", snapshot.server.as_deref())?;
+            }
+        }
+    }
+    if capture_proxy_settings(inet)? != *snapshot {
+        return Err("system proxy restore verification failed".into());
+    }
+    Ok(())
+}
+
+fn recovery_for_settings(
+    current: &ProxySnapshot,
+    active: Option<&str>,
+    snapshot: Option<&ProxySnapshot>,
+    pending: bool,
+) -> ProxyRecoveryAction {
+    // A disabled endpoint normally belongs to the user. Only our durable
+    // restore marker and matching address permit resuming a partial disable.
+    let server = current.server.as_deref().unwrap_or_default();
+    if pending
+        && current.enable == 0
+        && snapshot.is_some_and(|s| s.enable == 0)
+        && active.is_some_and(|s| s.eq_ignore_ascii_case(server))
+    {
+        return proxy_recovery_action(server, 1, current.proxy_override.as_deref(), active, true);
+    }
+    proxy_recovery_action(
+        server,
+        current.enable,
+        current.proxy_override.as_deref(),
+        active,
+        snapshot.is_some(),
+    )
 }
 
 // Restore the fully verified original state on a regular disable.
@@ -371,10 +433,16 @@ fn restore_proxy_snapshot(
     inet: &RegKey,
     snapshot: ProxySnapshot,
 ) -> Result<(), String> {
-    restore_proxy_settings(inet, &snapshot)?;
+    nk.set_value("ProxyRestorePending", &1u32)
+        .map_err(|e| format!("begin proxy restore: {e}"))?;
+    if let Err(error) = restore_proxy_settings(inet, &snapshot) {
+        notify_proxy_change();
+        return Err(error);
+    }
     nk.set_value("SavedProxyValid", &0u32)
         .map_err(|e| format!("clear proxy snapshot: {e}"))?;
     let _ = nk.delete_value("ActiveProxyServer");
+    let _ = nk.delete_value("ProxyRestorePending");
     Ok(())
 }
 
@@ -428,6 +496,9 @@ pub fn set_system_proxy(
     host_port: Option<&str>,
     bypass_lan: Option<bool>,
 ) -> Result<(), String> {
+    let _guard = PROXY_SETTINGS_LOCK
+        .lock()
+        .map_err(|_| "proxy settings lock poisoned")?;
     let hkcu = RegKey::predef(HKEY_CURRENT_USER);
     let (key, _) = hkcu
         .create_subkey(INET_SETTINGS_KEY)
@@ -443,6 +514,7 @@ pub fn set_system_proxy(
         // the current call: a repeated A → B setup must return to A on error.
         let rollback = capture_enable_rollback(&ninety, &key)?;
         save_proxy_snapshot(&hkcu, &key)?;
+        restore_optional_string(&ninety, "ProxyRestorePending", None)?;
         let override_list = if bypass_lan.unwrap_or(true) {
             PROXY_OVERRIDE
         } else {
@@ -473,29 +545,37 @@ pub fn set_system_proxy(
             return Err(e);
         }
     } else {
-        let current: String = key.get_value("ProxyServer").unwrap_or_default();
-        let current_enable: u32 = key.get_value("ProxyEnable").unwrap_or(0);
-        let current_override = key.get_value::<String, _>("ProxyOverride").ok();
+        let current = capture_proxy_settings(&key)?;
         let state = hkcu
             .open_subkey_with_flags(NINETY_KEY, KEY_READ | KEY_WRITE)
             .ok();
-        let active = state
-            .as_ref()
-            .and_then(|k| k.get_value::<String, _>("ActiveProxyServer").ok());
+        let active: Option<String> = match state.as_ref() {
+            Some(nk) => optional_registry_value(nk.get_value("ActiveProxyServer"))?,
+            None => None,
+        };
         let snapshot = state.as_ref().and_then(read_proxy_snapshot);
-        match proxy_recovery_action(
-            &current,
-            current_enable,
-            current_override.as_deref(),
-            active.as_deref(),
-            snapshot.is_some(),
-        ) {
+        let pending = match state.as_ref() {
+            Some(nk) => {
+                optional_registry_value(nk.get_value::<u32, _>("ProxyRestorePending"))? == Some(1)
+            }
+            None => false,
+        };
+        if pending
+            && snapshot.is_none()
+            && state
+                .as_ref()
+                .is_some_and(|nk| nk.get_value::<u32, _>("SavedProxyValid").unwrap_or(1) == 1)
+        {
+            return Err("pending proxy snapshot unavailable".into());
+        }
+        match recovery_for_settings(&current, active.as_deref(), snapshot.as_ref(), pending) {
             ProxyRecoveryAction::LeaveUntouched => {
                 // Someone changed the proxy after Ninety, or there is no proof of ownership.
                 // We don't touch the Windows settings, we forget the stale markers.
                 if let Some(nk) = state.as_ref() {
                     let _ = nk.set_value("SavedProxyValid", &0u32);
                     let _ = nk.delete_value("ActiveProxyServer");
+                    let _ = nk.delete_value("ProxyRestorePending");
                 }
             }
             ProxyRecoveryAction::RestoreSnapshot => {
@@ -508,7 +588,7 @@ pub fn set_system_proxy(
                 // list is left as it was made without us.
                 let nk = state.as_ref().ok_or("proxy snapshot key disappeared")?;
                 let mut snapshot = snapshot.ok_or("proxy snapshot disappeared")?;
-                snapshot.proxy_override = current_override.clone();
+                snapshot.proxy_override = current.proxy_override;
                 restore_proxy_snapshot(nk, &key, snapshot)?;
             }
             ProxyRecoveryAction::DisableOwnedProxy => {
@@ -520,6 +600,7 @@ pub fn set_system_proxy(
                 if let Some(nk) = state.as_ref() {
                     let _ = nk.set_value("SavedProxyValid", &0u32);
                     let _ = nk.delete_value("ActiveProxyServer");
+                    let _ = nk.delete_value("ProxyRestorePending");
                 }
             }
         }
@@ -1186,6 +1267,49 @@ mod tests {
             recovery_action(LEGACY_PROXY_SERVER, None, false),
             ProxyRecoveryAction::LeaveUntouched
         );
+    }
+
+    #[test]
+    fn interrupted_proxy_restore_can_resume_without_enabling_a_dormant_server() {
+        let ours = "127.0.0.1:7890";
+        for enable in [0, 1] {
+            let saved = ProxySnapshot {
+                enable,
+                server: Some("saved.example:8080".into()),
+                proxy_override: Some("saved.example".into()),
+            };
+            let mut current = ProxySnapshot {
+                enable: 1,
+                server: Some(ours.into()),
+                proxy_override: Some(PROXY_OVERRIDE.into()),
+            };
+            for step in restore_order(&saved) {
+                match step {
+                    RestoreStep::Enable => current.enable = saved.enable,
+                    RestoreStep::Override => {
+                        current.proxy_override.clone_from(&saved.proxy_override)
+                    }
+                    RestoreStep::Server => current.server.clone_from(&saved.server),
+                }
+                let retry = recovery_for_settings(&current, Some(ours), Some(&saved), true);
+                if current.server == saved.server {
+                    assert_eq!(current, saved);
+                    assert_eq!(retry, ProxyRecoveryAction::LeaveUntouched);
+                } else {
+                    assert!(matches!(
+                        retry,
+                        ProxyRecoveryAction::RestoreSnapshot
+                            | ProxyRecoveryAction::RestoreSnapshotKeepOverride
+                    ));
+                }
+                let mut foreign = current.clone();
+                foreign.server = Some("other.example:9000".into());
+                assert_eq!(
+                    recovery_for_settings(&foreign, Some(ours), Some(&saved), true),
+                    ProxyRecoveryAction::LeaveUntouched
+                );
+            }
+        }
     }
 
     #[test]

@@ -788,10 +788,14 @@ fn singbox_cache_path(app: &AppHandle) -> Result<PathBuf, String> {
     Ok(dir.join("cache.db"))
 }
 
-fn config_path(app: &AppHandle) -> Result<PathBuf, String> {
-    let dir = crate::app_paths::config_dir(app)?;
+fn runtime_config_dir(app: &AppHandle) -> Result<PathBuf, String> {
+    let dir = crate::app_paths::config_dir(app)?.join("runtime");
     std::fs::create_dir_all(&dir).map_err(|e| format!("mkdir: {e}"))?;
-    Ok(dir.join("singbox-current.json"))
+    Ok(dir)
+}
+
+fn config_path(app: &AppHandle) -> Result<PathBuf, String> {
+    Ok(runtime_config_dir(app)?.join("singbox-current.json"))
 }
 
 fn log_path(app: &AppHandle) -> Option<PathBuf> {
@@ -837,9 +841,7 @@ pub(crate) fn append_runtime_diagnostic_at(app: &AppHandle, level: DiagnosticLev
 }
 
 fn xray_config_path(app: &AppHandle) -> Result<PathBuf, String> {
-    let dir = crate::app_paths::config_dir(app)?;
-    std::fs::create_dir_all(&dir).map_err(|e| format!("mkdir: {e}"))?;
-    Ok(dir.join("xray-current.json"))
+    Ok(runtime_config_dir(app)?.join("xray-current.json"))
 }
 
 fn xray_log_path(app: &AppHandle) -> Option<PathBuf> {
@@ -1040,8 +1042,7 @@ async fn spawn_sidecars(
     start_epoch: u64,
     process_generation: u64,
 ) -> Result<(), String> {
-    let cfg_dir = crate::app_paths::config_dir(app)?;
-    std::fs::create_dir_all(&cfg_dir).map_err(|e| format!("mkdir: {e}"))?;
+    let cfg_dir = runtime_config_dir(app)?;
     let log_dir = crate::app_paths::log_dir(app).ok();
 
     let mut planned_logs: HashSet<String> = HashSet::new();
@@ -3052,8 +3053,17 @@ async fn wait_start_delay(
 }
 
 fn is_bridge_config_name(name: &str) -> bool {
-    (name.starts_with("naive-") && name.ends_with(".json"))
-        || (name.starts_with("trusttunnel-") && name.ends_with(".toml"))
+    let Some(id) = name
+        .strip_prefix("naive-")
+        .and_then(|s| s.strip_suffix(".json"))
+        .or_else(|| name.strip_prefix("trusttunnel-")?.strip_suffix(".toml"))
+    else {
+        return false;
+    };
+    if let Some(probe) = id.strip_prefix("probe-") {
+        return probe.len() == 32 && probe.bytes().all(|b| b.is_ascii_hexdigit());
+    }
+    !id.starts_with(['0', '+']) && id.parse::<u16>().is_ok()
 }
 
 fn is_runtime_config_name(name: &str) -> bool {
@@ -3081,7 +3091,11 @@ fn purge_runtime_configs_in(dir: &Path) -> bool {
 }
 
 fn purge_runtime_configs(app: &AppHandle) -> bool {
-    crate::app_paths::config_dir(app).is_ok_and(|dir| purge_runtime_configs_in(&dir))
+    crate::app_paths::config_dir(app).is_ok_and(|dir| {
+        // Older versions wrote transient files directly in the config directory.
+        let legacy = purge_runtime_configs_in(&dir);
+        purge_runtime_configs_in(&dir.join("runtime")) && legacy
+    })
 }
 
 pub fn purge_stale_runtime_configs(app: &AppHandle) {
@@ -4482,6 +4496,28 @@ mod tests {
     }
 
     #[test]
+    fn runtime_cleanup_preserves_manual_bridge_configs() {
+        let dir = std::env::temp_dir().join(format!("ninety-bridge-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let manual = [
+            "naive-home.json",
+            "trusttunnel-backup.toml",
+            "naive-probe-1.json",
+        ];
+        for name in manual {
+            std::fs::write(dir.join(name), b"keep").unwrap();
+        }
+        let probe = dir.join("trusttunnel-probe-0123456789abcdef0123456789abcdef.toml");
+        std::fs::write(&probe, []).unwrap();
+        assert!(purge_runtime_configs_in(&dir));
+        assert!(!probe.exists());
+        for name in manual {
+            assert_eq!(std::fs::read(dir.join(name)).unwrap(), b"keep");
+        }
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
     fn runtime_config_matcher_only_targets_ephemeral_files() {
         for name in [
             "singbox-current.json",
@@ -4496,6 +4532,9 @@ mod tests {
             "warp.json",
             "singbox-current.json.bak",
             "naive-profile.txt",
+            "naive-99999.json",
+            "naive-00001.json",
+            "trusttunnel-2024-backup.toml",
             "trusttunnel-backup.toml.bak",
         ] {
             assert!(!is_runtime_config_name(name), "{name} нельзя чистить");
