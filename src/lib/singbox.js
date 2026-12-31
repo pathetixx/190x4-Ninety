@@ -28,6 +28,7 @@ import {
   normalizeFingerprint,
   normalizeFlow,
   normalizeRealityPublicKey,
+  requiresXrayBridge,
   usableNodes,
   withoutPlaceholders,
   xrayVlessIdValid,
@@ -1505,19 +1506,10 @@ function nodeToXrayStream(p) {
 // its own uuid — the config is valid, the core starts, the node is dead without a single line in
 // the log. There's one predicate for bridgeNeeds and for building the config: a divergence between these two
 // places would mean that the number of planned ports differs from the number used.
-const XRAY_BRIDGE_PROTOS = new Set(["vless", "vmess", "trojan"]);
-// Transports the core doesn't have: they're carried by the local xray, and sing-box
-// keeps a socks bridge.
-const XRAY_BRIDGE_TYPES = new Set(["xhttp", "kcp"]);
 const XRAY_RAW_TYPES = new Set(["", "tcp", "raw"]);
 export function needsXrayBridge(node) {
-  const proto = profileProto(node);
-  // A ready Xray outbound (a server that can't be expressed by a link: finalmask,
-  // VLESS encryption) can't be brought up by the core at all — only by xray.
-  if (proto === "xray") return true;
-  if (proto === "vless" && XRAY_RAW_TYPES.has(String(node?.type || ""))) {
-    // Only Xray supports VLESS encryption.
-    if (vlessEncryptionOf(node)) return true;
+  if (requiresXrayBridge(node)) return true;
+  if (profileProto(node) === "vless" && XRAY_RAW_TYPES.has(String(node?.type || ""))) {
     // Some REALITY Vision servers fail verification with sing-box but accept the
     // same credentials with Xray. Keep domain endpoints on the native resolver
     // so strict mode never needs a separate DNS lookup by Xray.
@@ -1525,7 +1517,7 @@ export function needsXrayBridge(node) {
       && normalizeFlow(node.flow) === "xtls-rprx-vision"
       && isIpLiteral(node.host) && xrayVlessIdValid(node.uuid);
   }
-  return XRAY_BRIDGE_TYPES.has(node?.type) && XRAY_BRIDGE_PROTOS.has(proto);
+  return false;
 }
 
 // DNS for the xray bridge. Without it xray resolves the server address with the Windows system

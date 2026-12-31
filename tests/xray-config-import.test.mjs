@@ -23,6 +23,39 @@ const { nodeConfigIssue } = await import("/lib/node-validation.js");
 
 const HOST = "panel.example";
 const UUID = "89b3cbba-e6ac-485a-9481-976a0415eab9";
+
+test("malformed server collections leave independent Xray records intact", () => {
+  const good = { protocol: "vless", tag: "ok", settings: { address: HOST, port: 443, id: UUID } };
+  for (const settings of [{ vnext: {} }, { vnext: [{ users: {} }] }, { servers: {} }, { peers: {} }]) {
+    const bad = { protocol: "vless", tag: "broken", settings };
+    for (const outbounds of [[bad, good], [good, bad]]) {
+      const { profiles, skipped } = parseSubscriptionEntries(JSON.stringify({ outbounds }));
+      assert.equal(skipped, 1);
+      assert.deepEqual(profiles.map(p => p.host), [HOST]);
+    }
+  }
+});
+
+test("the shared Xray bridge rejects incompatible VLESS IDs before startup", async () => {
+  const bad = "z".repeat(32);
+  const link = (id, params) => "vless://" + id + "@" + HOST + ":443?" + params;
+  const { profiles, skipped } = parseSubscriptionEntries([
+    link(bad, "type=xhttp"), link(bad, "type=kcp"),
+    link(bad, "type=tcp&encryption=mlkem768x25519plus.native.0rtt.AAAA"),
+    link(UUID, "type=xhttp"),
+  ].join("\n"));
+  assert.equal(skipped, 3);
+  const { xray } = buildConfig({ source: { kind: "sub", nodes: profiles }, mode: "tun", xray: true });
+  assert.deepEqual(xray.outbounds.map(o => o.settings.id), [UUID]);
+  const { xrayBridgeSettings, xrayVlessIdValid } = await import("/lib/xray-group.js");
+  assert.equal(xrayVlessIdValid("я".repeat(15)), true);
+  assert.equal(xrayVlessIdValid("я".repeat(16)), false);
+  const endpoint = { address: HOST, port: 443 };
+  assert.equal(xrayBridgeSettings({ protocol: "vless", settings: { ...endpoint, id: bad } }), null);
+  const member = { protocol: "vless", tag: "bad", settings: { vnext: [{ ...endpoint, users: [{ id: bad }] }] } };
+  const group = { members: [member], primary: "bad", candidates: ["bad"], strategy: { type: "random" } };
+  assert.ok(nodeConfigIssue({ proto: "xray", host: HOST, port: 443, outbound: member, balancer: group }));
+});
 const WG_KEY = "iLFN8Z0ihE3hI6xUXFPtQaTPZKvhZlOMs0k7q1sVX3Y=";
 const WG_PUB = "bmXOC+F1FxEMF9dyiK2H5/1SUtzH0JuVo51h2wPfgyo=";
 

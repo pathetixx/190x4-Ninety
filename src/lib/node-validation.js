@@ -11,7 +11,11 @@
 
 import { awgHeaderRange, parseAwgHeader, profileProto, vlessEncryptionOf, vlessEncryptionValid } from "/lib/protocol-parsers.js";
 import { openvpnEndpointIssue } from "/lib/openvpn.js";
-import { XRAY_RAW_PROTOCOLS, XRAY_GROUP_STRATEGIES, XRAY_GROUP_MAX_MEMBERS, xrayBridgeSettings, xrayChain } from "/lib/xray-group.js";
+import {
+  XRAY_RAW_PROTOCOLS, XRAY_GROUP_STRATEGIES, XRAY_GROUP_MAX_MEMBERS,
+  plainUuidValid, xrayBridgeSettings, xrayChain, xrayVlessIdValid,
+} from "/lib/xray-group.js";
+export { xrayVlessIdValid };
 
 // The core decodes public_key strictly as base64url without padding and requires exactly
 // 32 bytes (X25519). Panels sometimes return the key in the regular alphabet or with "=" —
@@ -339,15 +343,11 @@ function shadowsocks2022KeysValid(password, keyBytes) {
   return String(password || "").split(":").every((key) => strictBase64Length(key) === keyBytes);
 }
 
-function plainUuidValid(s) {
-  return /^[0-9a-f]{32}$/i.test(s) || /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(s);
-}
-
-// Xray accepts unwrapped UUIDs and custom VLESS identifiers up to 30 bytes.
-// One incompatible ID would prevent the entire shared bridge from starting.
-export function xrayVlessIdValid(id) {
-  return typeof id === "string" && id.length > 0
-    && (plainUuidValid(id) || new TextEncoder().encode(id).length <= 30);
+// Optional REALITY Vision compatibility routing still has a native path.
+export function requiresXrayBridge(node) {
+  const proto = profileProto(node);
+  return proto === "xray" || !!vlessEncryptionOf(node)
+    || (["vless", "vmess", "trojan"].includes(proto) && ["xhttp", "kcp"].includes(node?.type));
 }
 
 // The core accepts gofrs/uuid forms: with hyphens, without them, in braces and urn:uuid:.
@@ -385,6 +385,9 @@ function computeNodeConfigIssue(node) {
 
   if (proto === "vless" && normalizeFlow(node.flow) === null) {
     return { code: "flow" };
+  }
+  if (proto === "vless" && requiresXrayBridge(node) && !xrayVlessIdValid(node.uuid)) {
+    return { code: "credentials" };
   }
   // VLESS encryption is brought up only by xray, and the bridge supports it for xhttp, mKCP and
   // regular TCP. With another transport the node would be dead without a single line in

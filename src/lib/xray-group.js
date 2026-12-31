@@ -5,6 +5,16 @@ export const XRAY_RAW_PROTOCOLS = new Set(["vless", "vmess", "trojan", "shadowso
 export const XRAY_GROUP_STRATEGIES = new Set(["leastload", "leastping", "random", "roundrobin"]);
 export const XRAY_GROUP_MAX_MEMBERS = 64;
 
+export function plainUuidValid(s) {
+  return /^[0-9a-f]{32}$/i.test(s) || /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(s);
+}
+
+// Xray accepts unwrapped UUIDs and custom VLESS identifiers up to 30 bytes.
+export function xrayVlessIdValid(id) {
+  return typeof id === "string" && id.length > 0
+    && (plainUuidValid(id) || new TextEncoder().encode(id).length <= 30);
+}
+
 export function xrayDialerOf(outbound) {
   return String(outbound?.streamSettings?.sockopt?.dialerProxy || outbound?.proxySettings?.tag || "");
 }
@@ -60,7 +70,10 @@ export function xrayBridgeSettings(outbound) {
   delete flat.vnext;
   delete flat.servers;
   delete flat.users;
-  if (protocol === "vless" && !flat.encryption) flat.encryption = "none";
+  if (protocol === "vless") {
+    if (!xrayVlessIdValid(flat.id)) return null;
+    if (!flat.encryption) flat.encryption = "none";
+  }
   return flat;
 }
 

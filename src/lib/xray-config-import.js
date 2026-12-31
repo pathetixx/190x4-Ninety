@@ -709,6 +709,13 @@ export function xrayOutboundToLinks(outbound, name = "", byTag = new Map()) {
   if (!protocol || NON_SERVER_PROTOCOLS.has(protocol)) return null;
   if (UNSUPPORTED_PROTOCOLS.has(protocol)) return { unsupported: protocol };
 
+  const settings = outbound.settings;
+  const entries = value => value == null || (Array.isArray(value) && value.every(isPlainObject));
+  if (!entries(settings?.vnext) || !entries(settings?.servers) || !entries(settings?.peers)
+    || settings?.vnext?.some(server => !entries(server.users))) {
+    return { unsupported: protocol + "+malformed" };
+  }
+
   if (chainedThroughProxy(outbound, byTag)) return { unsupported: `${protocol}+chain` };
 
   if (protocol === "wireguard") {
@@ -795,7 +802,14 @@ export function parseXrayConfig(input) {
       const name = servers.length > 1 && remarks && outbound.tag
         ? `${remarks} · ${outbound.tag}`
         : base;
-      const result = xrayOutboundToLinks(outbound, name, byTag);
+      let result;
+      try {
+        result = xrayOutboundToLinks(outbound, name, byTag);
+      } catch {
+        // A bad standalone outbound cannot invalidate its independent neighbors.
+        note("xray+malformed");
+        continue;
+      }
       if (!result) continue;
       if (result.unsupported) { note(result.unsupported); continue; }
       if (result.profile) { profiles.push(result.profile); continue; }

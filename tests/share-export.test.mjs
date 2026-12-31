@@ -40,6 +40,17 @@ const collect = async (source) => {
   return { toasts, copied };
 };
 
+test("standalone export cannot drop required VLESS encryption", async () => {
+  const encrypted = parseVless("vless://uuid@encrypted.example:443?security=tls&type=tcp&encryption=mlkem768x25519plus.native.0rtt.AAAA");
+  const only = await collect({ kind: "single", profile: encrypted });
+  assert.equal(only.copied, "");
+  assert.equal(only.toasts.at(-1)?.kind, "error");
+  const mixed = await collect({ kind: "sub", nodes: [encrypted, vless] });
+  assert.equal(JSON.parse(mixed.copied).outbounds.find(o => o.tag === "proxy").server, "ok.example");
+  assert.ok(!mixed.copied.includes("encrypted.example"));
+  assert.equal(mixed.toasts.at(-1)?.kind, "success");
+});
+
 test("подписка: sidecar-ноды не попадают в экспорт", async () => {
   const { toasts, copied: json } = await collect({
     kind: "sub",

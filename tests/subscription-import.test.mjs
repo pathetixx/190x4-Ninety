@@ -52,7 +52,9 @@ const BODY = [
 globalThis.window = globalThis.window || {};
 globalThis.window.__TAURI__ = {
   core: {
-    invoke: async (cmd) => {
+    invoke: async (cmd, args) => {
+      if (cmd === "profile_store_load") return { store: null, revision: 0 };
+      if (cmd === "profile_store_replace") return { revision: args.expectedRevision + 1 };
       if (cmd === "fetch_subscription") {
         return { status: 200, body: BODY, profile_title: "panel" };
       }
@@ -64,6 +66,8 @@ globalThis.window.__TAURI__ = {
 const { parseSubscriptionEntries, loadSubscriptions, setActiveSubscriptionId, saveSubscriptions } = await import("/lib/subscriptions.js");
 const { importAddInput } = await import("/lib/add-modal.js");
 const { getActiveSource, setActiveKind } = await import("/lib/singbox.js");
+const { initializeProfileStore } = await import("/lib/profile-store.js");
+await initializeProfileStore({ invoke: window.__TAURI__.core.invoke, storage: localStorage });
 
 test("парсер считает и отбрасывает всё, что ядро не примет", () => {
   const { profiles, skipped } = parseSubscriptionEntries(BODY);

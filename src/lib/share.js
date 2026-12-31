@@ -2,6 +2,7 @@
 
 import { buildConfig, getMode, lanInboundPolicy, profileProto, wireguardConfText } from "/lib/singbox.js";
 import { loadOptions } from "/lib/options.js";
+import { requiresXrayBridge } from "/lib/node-validation.js";
 import qrcode from "/vendor/qrcode.mjs";
 import { t, tn } from "/lib/i18n/index.js";
 import { escapeAttr } from "/lib/esc.js";
@@ -83,18 +84,8 @@ function onQRKey(e) {
   if (e.key === "Escape") closeQRModal();
 }
 
-// Transports the app serves with a separate core on a local
-// socks bridge: there's nothing to reproduce them with in a standalone config.
-const BRIDGE_ONLY_TYPES = new Set(["xhttp", "kcp"]);
-// The same, but at the protocol level: naive and TrustTunnel are brought up by a separate
-// sidecar client (a ready Xray outbound by the local xray), while the config gets
-// socks on 127.0.0.1. Without this check
-// the export produced an outwardly valid file that leads the recipient to their own
-// localhost — i.e. silently broken.
-const BRIDGE_ONLY_PROTOS = new Set(["naive", "trusttunnel", "xray"]);
-
 function isBridgeOnly(node) {
-  return BRIDGE_ONLY_TYPES.has(node?.type) || BRIDGE_ONLY_PROTOS.has(profileProto(node));
+  return requiresXrayBridge(node) || ["naive", "trusttunnel"].includes(profileProto(node));
 }
 
 // WireGuard has no share link — people exchange a file. We return the same .conf
