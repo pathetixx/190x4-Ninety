@@ -11,7 +11,7 @@
 
 import { t } from "/lib/i18n/index.js";
 import { toast } from "/lib/toast.js";
-import { getActiveSource, getMode, selectableServers } from "/lib/singbox.js";
+import { getActiveSource, getMode, MAX_SIDECARS_PER_KIND, selectableServers, sidecarKind } from "/lib/singbox.js";
 import { selectProxy } from "/lib/clash-api.js";
 import { toggleDpi } from "/lib/dpi-view.js";
 import { flagIsoFromName as isoFromNodeName } from "/lib/flags.js";
@@ -40,7 +40,7 @@ const invoke = localizedInvoke(window.__TAURI__?.core?.invoke)
 //   isUpdateBusy()       — OTA downloading/installing; network actions are blocked
 //   isStrictPrivacy()     — the strict runtime has no selector and requires a reconnect
 //   onServerSelected(tag, node, { reconnect }) — a successful server selection:
-//                          main updates the hero or reconnects the strict runtime
+//                          main updates the hero or rebuilds the runtime
 let ctx = null;
 
 // A single location may still have multiple selectable servers in strict mode.
@@ -221,16 +221,18 @@ export function initTray(context) {
           if (choices.length < 2) return;
           const node = choices.find(choice => choice.tag === tag)?.value;
           if (!node) return;
-          if (!strict) {
+          const kind = sidecarKind(node);
+          const reconnect = strict || (!!kind && choices.filter(c => sidecarKind(c.value) === kind).length > MAX_SIDECARS_PER_KIND);
+          if (!reconnect) {
             const selected = await selectProxy("proxy", tag);
             if (selected?.stale) return;
           }
           rememberProxySelection(src, tag, { strict });
-          ctx.onServerSelected(tag, node, { reconnect: strict });
+          ctx.onServerSelected(tag, node, { reconnect });
           toast(
-            strict ? t("conn.applyingSettings") : t("conn.serverSwitched"),
-            strict ? "info" : "success",
-            strict ? 1800 : 1200,
+            reconnect ? t("conn.applyingSettings") : t("conn.serverSwitched"),
+            reconnect ? "info" : "success",
+            reconnect ? 1800 : 1200,
           );
           syncTrayMenu();
         } catch (err) {

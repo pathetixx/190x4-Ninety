@@ -641,6 +641,8 @@ export const pl = {
       unsupported: "Nieobsługiwany protokół: {proto}://",
       buildNoSource: "buildConfig: brak źródła",
       buildNoNodes: "buildConfig: pusta lista serwerów",
+      bridgePorts: "Nie udało się przydzielić wolnych portów lokalnych. Sprawdź ustawienia portów.",
+      sidecarLimit: "Jednocześnie można używać do {limit} serwerów Naive i {limit} serwerów TrustTunnel. Pozostałe wybierz ręcznie.",
       nodeInvalid: "Serwer „{name}”: rdzeń odrzucił jego parametry",
       buildAllNodesInvalid: "Subskrypcja nie ma używalnych serwerów: rdzeń odrzuca ich parametry",
     },

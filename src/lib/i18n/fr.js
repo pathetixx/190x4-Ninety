@@ -637,6 +637,8 @@ export const fr = {
       unsupported: "Protocole non pris en charge : {proto}://",
       buildNoSource: "buildConfig : aucune source",
       buildNoNodes: "buildConfig : liste de serveurs vide",
+      bridgePorts: "Impossible d’attribuer des ports locaux libres. Vérifiez les paramètres des ports.",
+      sidecarLimit: "Vous pouvez utiliser jusqu’à {limit} serveurs Naive et {limit} serveurs TrustTunnel à la fois. Sélectionnez les autres manuellement.",
       nodeInvalid: "Serveur « {name} » : le cœur a refusé ses paramètres",
       buildAllNodesInvalid: "L’abonnement ne contient aucun serveur exploitable : le cœur refuse leurs paramètres",
     },

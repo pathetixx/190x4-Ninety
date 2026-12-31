@@ -1346,12 +1346,54 @@ const XRAY_BRIDGE_BASE_PORT = 31100;
 // ranges so they don't overlap with each other or with xray (31100+).
 const NAIVE_BRIDGE_BASE_PORT = 31200;
 const TT_BRIDGE_BASE_PORT = 31300;
+export const MAX_SIDECARS_PER_KIND = 16;
+
+export function sidecarKind(node) {
+  const proto = profileProto(node);
+  return proto === "naive" || proto === "trusttunnel" ? proto : null;
+}
+
+// Keep every native route. For each process-backed protocol, prioritize a
+// manual selection and explicit routing targets over background candidates.
+function limitSidecars(nodes, preferredNodeTag, rules) {
+  if (nodes.length <= MAX_SIDECARS_PER_KIND) return nodes;
+  const excluded = new Set();
+  for (const kind of ["naive", "trusttunnel"]) {
+    const candidates = nodes.flatMap((n, i) => sidecarKind(n) === kind ? [i] : []);
+    if (candidates.length <= MAX_SIDECARS_PER_KIND) continue;
+    const priority = new Set();
+    const findTag = tag => tag ? candidates.find(i => nodeTag(i, nodes[i]) === tag) : undefined;
+    const selected = findTag(preferredNodeTag);
+    if (selected != null) priority.add(selected);
+    for (const rule of rules || []) {
+      if (rule?.action !== "node" || !rule.target) continue;
+      const target = findTag(rule.target.tag)
+        ?? candidates.find(i => nodes[i].name && nodes[i].name === rule.target.name);
+      if (target != null) priority.add(target);
+      if (priority.size === MAX_SIDECARS_PER_KIND) break;
+    }
+    for (const index of candidates) {
+      if (priority.has(index)) continue;
+      if (priority.size < MAX_SIDECARS_PER_KIND) priority.add(index);
+      else excluded.add(index);
+    }
+  }
+  return excluded.size ? nodes.filter((_, i) => !excluded.has(i)) : nodes;
+}
+
+function reservedPorts(options) {
+  return [
+    options.inbound?.mixedPort || 7890,
+    options.inbound?.lanPort || 7891,
+    options.experimental?.clashApiPort || 9090,
+  ];
+}
 
 // How many loopback bridges the source needs — one port per Xray/naive/TT
 // node. Using these counters main.js asks Rust (plan_bridge_ports) to pick
 // free bases with a bind probe: the default 31100+ may be taken by a foreign process, and
 // the bridge would die at startup. The result goes into buildConfig({ bridgePorts }).
-export function bridgeNeeds(nodes) {
+export function bridgeNeeds(nodes, options) {
   const needs = { xray: 0, naive: 0, trusttunnel: 0 };
   for (const n of nodes || []) {
     if (needsXrayBridge(n)) needs.xray++;
@@ -1359,7 +1401,36 @@ export function bridgeNeeds(nodes) {
     if (proto === "naive") needs.naive++;
     else if (proto === "trusttunnel") needs.trusttunnel++;
   }
+  needs.naive = Math.min(needs.naive, MAX_SIDECARS_PER_KIND);
+  needs.trusttunnel = Math.min(needs.trusttunnel, MAX_SIDECARS_PER_KIND);
+  if (options) needs.reserved = reservedPorts(options);
   return needs;
+}
+
+function bridgeBases(nodes, options, planned, xray) {
+  const needs = bridgeNeeds(nodes);
+  if (!xray) needs.xray = 0;
+  const used = new Set(reservedPorts(options));
+  const bases = { xray: XRAY_BRIDGE_BASE_PORT, naive: NAIVE_BRIDGE_BASE_PORT, trusttunnel: TT_BRIDGE_BASE_PORT };
+  for (const [kind, count] of Object.entries(needs)) {
+    if (!count) continue;
+    const supplied = planned?.[kind];
+    if (planned != null && supplied == null) throw new Error(t("sb.err.bridgePorts"));
+    let base = supplied ?? bases[kind];
+    if (!Number.isInteger(base) || base < 1) throw new Error(t("sb.err.bridgePorts"));
+    // Validate the native answer too. Offline builders have no bind probe
+    // but must still produce disjoint ranges for all local listeners.
+    for (let i = 0; i < count; i++) {
+      if (base + i > 65535) throw new Error(t("sb.err.bridgePorts"));
+      if (!used.has(base + i)) continue;
+      if (supplied != null) throw new Error(t("sb.err.bridgePorts"));
+      base += i + 1;
+      i = -1;
+    }
+    bases[kind] = base;
+    for (let i = 0; i < count; i++) used.add(base + i);
+  }
+  return bases;
 }
 
 // config.json of the naive client (klzgrad): one proxy → one local SOCKS5.
@@ -1715,13 +1786,7 @@ function xrayDialedHosts(node) {
 
 // The same transport and bridge settings serve both connected and pre-connect measurements.
 function buildNodeTransports(nodes, opts, { tagFor, pinServerResolver, xray, bridgePorts, testUrl }) {
-  // Loopback bridge port bases: the plan from plan_bridge_ports (free ranges)
-  // or static defaults (config export, tests — bind isn't needed there).
-  const basePorts = {
-    xray: bridgePorts?.xray || XRAY_BRIDGE_BASE_PORT,
-    naive: bridgePorts?.naive || NAIVE_BRIDGE_BASE_PORT,
-    trusttunnel: bridgePorts?.trusttunnel || TT_BRIDGE_BASE_PORT,
-  };
+  const basePorts = bridgeBases(nodes, opts, bridgePorts, xray);
   // WireGuard and OpenVPN are built into endpoints, the rest into outbounds. The array
   // is shared and matches nodes by index: tags, groups and the "object → node" map
   // must see the same order, otherwise diagnostics would start naming
@@ -1869,6 +1934,7 @@ export function buildConfig({
   warpInfo,
   xray = false,
   bridgePorts,
+  preferredNodeTag,
   systemIpv6,
 }) {
   const runtime = resolveRuntimePrivacyPolicy({
@@ -1917,6 +1983,8 @@ export function buildConfig({
     nodes = [selected.value];
     pinnedNodeTag = selected.tag;
   }
+  const originalCount = nodes.length;
+  nodes = limitSidecars(nodes, preferredNodeTag, opts.route?.customRules);
 
   const protectedOutbound = warpEndpoint ? "warp" : "proxy";
   const useUrltest = nodes.length >= 2;
@@ -2085,6 +2153,7 @@ export function buildConfig({
       mode: effectiveMode,
       strictPrivacy: runtime.strictPrivacy,
       pinnedNodeTag,
+      deferredSidecars: originalCount - nodes.length,
       options: opts,
     },
   };

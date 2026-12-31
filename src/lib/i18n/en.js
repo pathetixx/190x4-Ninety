@@ -633,6 +633,8 @@ export const en = {
       unsupported: "Unsupported protocol: {proto}://",
       buildNoSource: "buildConfig: no source",
       buildNoNodes: "buildConfig: empty server list",
+      bridgePorts: "Could not allocate separate local ports. Check the port settings.",
+      sidecarLimit: "Up to {limit} Naive and {limit} TrustTunnel servers can run at once. Select another server manually to use it.",
       nodeInvalid: "Server “{name}”: the core rejected its parameters",
       buildAllNodesInvalid: "The subscription has no usable servers: the core rejects their parameters",
     },

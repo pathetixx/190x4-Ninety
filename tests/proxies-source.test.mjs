@@ -36,6 +36,18 @@ test("snapshot B готов только с Selector, служебными outbo
   assert.equal(snapshotMatchesSource(ready, nodesB), false);
 });
 
+test("topology accepts a bounded set of sidecars, but still requires all native servers", () => {
+  const clients = Array.from({ length: 17 }, (_, i) => ({ proto: "naive", clashTag: "n-" + i }));
+  const nodes = [...nodesB, ...clients];
+  const data = snapshot(nodes.filter(node => node !== clients[0]).map(n => n.clashTag));
+  assert.equal(snapshotMatchesSource(data, nodes), true);
+  assert.equal(snapshotCanSelectTag(data, nodes, "n-0"), false);
+  assert.equal(snapshotCanSelectTag(data, nodes, "n-16"), true);
+  assert.equal(snapshotCanSelectTag(data, nodes, "node-0-b"), true);
+  delete data.proxies["node-1-b"];
+  assert.equal(snapshotMatchesSource(data, nodes), false);
+});
+
 test("single-node outbound готов без Selector, но ручной Selector update запрещён", () => {
   const nodes = [{ clashTag: "proxy" }];
   const data = { proxies: { proxy: { type: "VLESS", history: [] } } };

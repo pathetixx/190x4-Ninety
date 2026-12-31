@@ -354,6 +354,54 @@ test("XHTTP accepts extra-only fields and keeps defaults on malformed extra", ()
   }
 });
 
+test("bridge port planning excludes all local listeners and rejects a conflicting IPC result", () => {
+  const options = structuredClone(DEFAULT_OPTIONS);
+  options.inbound.mixedPort = 31100;
+  options.inbound.lanPort = 31102;
+  options.experimental.clashApiPort = 31104;
+  const nodes = [1, 2, 3].map(i => vlessNode({ type: "xhttp", host: i + ".example" }));
+  const { reserved } = bridgeNeeds(nodes, options);
+  assert.deepEqual(reserved, [31100, 31102, 31104]);
+  for (const mode of ["systemProxy", "tun"]) {
+    const args = { source: { kind: "sub", nodes }, mode, options, xray: true };
+    const { xray } = buildConfig(args);
+    assert.deepEqual(xray.inbounds.map(i => i.port), [31105, 31106, 31107]);
+    assert.throws(() => buildConfig({ ...args, bridgePorts: { xray: 31100 } }));
+    assert.throws(() => buildConfig({ ...args, bridgePorts: { xray: 31103 } }));
+    assert.doesNotThrow(() => buildConfig({ ...args, bridgePorts: { xray: 31105 } }));
+  }
+});
+
+test("bounded process counts keep ordinary routes and prioritize an explicitly selected sidecar", () => {
+  const servers = (proto, count) => Array.from({ length: count }, (_, i) => ({
+    proto, stableId: proto + i, host: i + ".example", hostname: i + ".example", port: 443,
+    username: "u", password: "p", addresses: ["192.0.2.1:443"], scheme: "https",
+  }));
+  for (const count of [16, 17]) {
+    const plain = vlessNode();
+    const nodes = [...servers("naive", count), ...servers("trusttunnel", count), plain];
+    const source = { kind: "sub", nodes };
+    const preferredNodeTag = nodeTag(0, nodes[count - 1]);
+    const options = structuredClone(DEFAULT_OPTIONS);
+    options.log.disabled = count > 16;
+    const ruleTarget = nodeTag(0, nodes.at(-2));
+    options.route.customRules = [nodeRule({ target: { tag: ruleTarget, name: "target" } })];
+    const { sidecars, config, runtime, outboundNodes } = buildConfig({
+      source, mode: "systemProxy", xray: true, preferredNodeTag, options,
+    });
+    assert.deepEqual(bridgeNeeds(nodes), { xray: 0, naive: 16, trusttunnel: 16 });
+    for (const kind of ["naive", "trusttunnel"]) {
+      assert.equal(sidecars.filter(s => s.kind === kind).length, 16);
+    }
+    assert.equal(runtime.deferredSidecars, (count - 16) * 2);
+    assert.ok(outboundNodes.includes(plain));
+    assert.ok(config.outbounds.some(o => o.tag === preferredNodeTag));
+    assert.equal(findRule(config, "stream.example").outbound, ruleTarget);
+    assert.equal(nodes.length, count * 2 + 1);
+    assert.throws(() => buildConfig({ source, mode: "tun", bridgePorts: { naive: 31200, trusttunnel: 31215 } }));
+  }
+});
+
 test("bridgePorts: план портов подменяет дефолтные базы", () => {
   const xhttp = vlessNode({ type: "xhttp" });
   const { config, xray } = buildConfig({

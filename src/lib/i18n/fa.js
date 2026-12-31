@@ -633,6 +633,8 @@ export const fa = {
       unsupported: "پروتکل پشتیبانی‌نشده: {proto}://",
       buildNoSource: "buildConfig: منبعی نیست",
       buildNoNodes: "buildConfig: فهرست سرورها خالی است",
+      bridgePorts: "اختصاص درگاه‌های محلی آزاد ممکن نشد. تنظیمات درگاه‌ها را بررسی کنید.",
+      sidecarLimit: "هم‌زمان تا {limit} سرور Naive و {limit} سرور TrustTunnel قابل استفاده است. سرورهای دیگر را دستی انتخاب کنید.",
       nodeInvalid: "سرور «{name}»: هسته پارامترهای آن را نپذیرفت",
       buildAllNodesInvalid: "این اشتراک سرور قابل استفاده ندارد: هسته پارامترهای آن‌ها را نمی‌پذیرد",
     },

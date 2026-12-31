@@ -629,6 +629,8 @@ export const zh = {
       unsupported: "不支持的协议：{proto}://",
       buildNoSource: "buildConfig：无来源",
       buildNoNodes: "buildConfig：服务器列表为空",
+      bridgePorts: "无法分配空闲的本地端口。请检查端口设置。",
+      sidecarLimit: "最多可同时使用 {limit} 个 Naive 服务器和 {limit} 个 TrustTunnel 服务器。其他服务器可手动选择。",
       nodeInvalid: "服务器“{name}”：内核不接受其参数",
       buildAllNodesInvalid: "订阅中没有可用服务器：内核不接受它们的参数",
     },

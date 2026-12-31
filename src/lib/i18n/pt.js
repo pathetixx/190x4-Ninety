@@ -637,6 +637,8 @@ export const pt = {
       unsupported: "Protocolo não suportado: {proto}://",
       buildNoSource: "buildConfig: sem origem",
       buildNoNodes: "buildConfig: lista de servidores vazia",
+      bridgePorts: "Não foi possível alocar portas locais livres. Verifique as configurações de portas.",
+      sidecarLimit: "É possível usar até {limit} servidores Naive e {limit} servidores TrustTunnel ao mesmo tempo. Selecione os demais manualmente.",
       nodeInvalid: "Servidor “{name}”: o núcleo rejeitou os seus parâmetros",
       buildAllNodesInvalid: "A subscrição não tem servidores utilizáveis: o núcleo rejeita os seus parâmetros",
     },

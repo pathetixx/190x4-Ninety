@@ -633,6 +633,8 @@ export const tr = {
       unsupported: "Desteklenmeyen protokol: {proto}://",
       buildNoSource: "buildConfig: kaynak yok",
       buildNoNodes: "buildConfig: sunucu listesi boş",
+      bridgePorts: "Boş yerel bağlantı noktaları atanamadı. Bağlantı noktası ayarlarını kontrol edin.",
+      sidecarLimit: "Aynı anda en fazla {limit} Naive ve {limit} TrustTunnel sunucusu kullanılabilir. Diğerlerini elle seçebilirsiniz.",
       nodeInvalid: "Sunucu “{name}”: çekirdek parametrelerini kabul etmedi",
       buildAllNodesInvalid: "Abonelikte kullanılabilir sunucu yok: çekirdek parametrelerini kabul etmiyor",
     },

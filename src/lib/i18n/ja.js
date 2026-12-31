@@ -629,6 +629,8 @@ export const ja = {
       unsupported: "未対応のプロトコル: {proto}://",
       buildNoSource: "buildConfig: ソースがありません",
       buildNoNodes: "buildConfig: サーバーリストが空です",
+      bridgePorts: "空いているローカルポートを割り当てられません。ポート設定を確認してください。",
+      sidecarLimit: "Naive は最大 {limit} 台、TrustTunnel は最大 {limit} 台のサーバーを同時に使用できます。ほかのサーバーは手動で選択してください。",
       nodeInvalid: "サーバー「{name}」: コアがパラメータを受け付けませんでした",
       buildAllNodesInvalid: "このサブスクリプションに使えるサーバーがありません: コアがパラメータを受け付けません",
     },

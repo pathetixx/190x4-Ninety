@@ -649,6 +649,8 @@ export const ar = {
       unsupported: "بروتوكول غير مدعوم: {proto}://",
       buildNoSource: "buildConfig: لا يوجد مصدر",
       buildNoNodes: "buildConfig: قائمة الخوادم فارغة",
+      bridgePorts: "تعذّر تخصيص منافذ محلية متاحة. تحقّق من إعدادات المنافذ.",
+      sidecarLimit: "يمكن تشغيل ما يصل إلى {limit} من خوادم Naive و{limit} من خوادم TrustTunnel في الوقت نفسه. اختر الخوادم الأخرى يدويًا.",
       nodeInvalid: "الخادم «{name}»: رفض النواة معاملاته",
       buildAllNodesInvalid: "لا يحتوي الاشتراك على خوادم صالحة: النواة لا تقبل معاملاتها",
     },

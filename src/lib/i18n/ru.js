@@ -641,6 +641,8 @@ export const ru = {
       unsupported: "Неподдерживаемый протокол: {proto}://",
       buildNoSource: "buildConfig: нет источника",
       buildNoNodes: "buildConfig: пустой список серверов",
+      bridgePorts: "Не удалось подобрать свободные локальные порты. Проверьте настройки портов.",
+      sidecarLimit: "Одновременно доступны до {limit} серверов Naive и до {limit} серверов TrustTunnel. Остальные можно выбрать вручную.",
       nodeInvalid: "Сервер «{name}»: ядро не приняло его параметры",
       buildAllNodesInvalid: "В подписке нет пригодных серверов: ядро не принимает их параметры",
     },

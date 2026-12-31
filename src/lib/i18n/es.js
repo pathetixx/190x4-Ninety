@@ -637,6 +637,8 @@ export const es = {
       unsupported: "Protocolo no compatible: {proto}://",
       buildNoSource: "buildConfig: sin origen",
       buildNoNodes: "buildConfig: lista de servidores vacía",
+      bridgePorts: "No se pudieron asignar puertos locales libres. Revisa la configuración de los puertos.",
+      sidecarLimit: "Puedes usar hasta {limit} servidores Naive y {limit} servidores TrustTunnel a la vez. Selecciona los demás manualmente.",
       nodeInvalid: "Servidor «{name}»: el núcleo rechazó sus parámetros",
       buildAllNodesInvalid: "La suscripción no tiene servidores utilizables: el núcleo rechaza sus parámetros",
     },

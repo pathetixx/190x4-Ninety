@@ -67,7 +67,7 @@ const { parseSubscriptionEntries, loadSubscriptions, setActiveSubscriptionId, sa
 const { importAddInput } = await import("/lib/add-modal.js");
 const { getActiveSource, setActiveKind } = await import("/lib/singbox.js");
 const { initializeProfileStore } = await import("/lib/profile-store.js");
-await initializeProfileStore({ invoke: window.__TAURI__.core.invoke, storage: localStorage });
+await initializeProfileStore({ invoke: globalThis.window.__TAURI__.core.invoke, storage: localStorage });
 
 test("парсер считает и отбрасывает всё, что ядро не примет", () => {
   const { profiles, skipped } = parseSubscriptionEntries(BODY);

@@ -1,6 +1,7 @@
 import {
   buildConfig,
   bridgeNeeds,
+  MAX_SIDECARS_PER_KIND,
   loadProfiles,
   getActiveProfileId,
   setActiveProfileId,
@@ -789,15 +790,14 @@ subCardEl?.addEventListener("keydown", (e) => {
   if (e.key === "Enter" || e.key === " ") { e.preventDefault(); switchView("profiles"); }
 });
 
-// In the strict runtime only one physical outbound remains: a node switch
-// saves the new pin and rebuilds the connection instead of a Clash hot switch.
+// Strict pins and servers outside the current process budget require a rebuild.
 mountProxiesView({
   onToast: toast,
   getConnection: subscriptionConnection,
   invoke,
   onIdleNodeSelected: updateHomeReady,
   isStrictPrivacy: strictPrivacyRequested,
-  onStrictNodeSelected: (_tag, _node) => {
+  onRebuildNodeSelected: (_tag, _node) => {
     if (state === "connected" || state === "connecting") {
       reconnectForSourceChange(t("conn.applyingSettings"));
       toast(t("conn.applyingSettings"), "info", 1800);
@@ -3816,15 +3816,15 @@ async function connectNetwork({ epoch = networkIntentEpoch, operationToken = nul
       }
       // Loopback bridge ports (xhttp/naive/TT): the default 31100+ bases may be
       // taken by a foreign process — Rust picks free ranges with a bind probe.
-      // A planning error doesn't block the start: the builder falls back to the static
-      // defaults, and a busy port is caught by fail-fast in start_singbox.
+      // Include inbounds that sing-box has not opened yet.
       let bridgePorts = null;
       const sourceNodes = src?.kind === "sub" ? src.nodes : src?.profile ? [src.profile] : [];
-      const needs = bridgeNeeds(pinned ? [pinned.value] : sourceNodes);
+      const needs = bridgeNeeds(pinned ? [pinned.value] : sourceNodes, options);
       if (needs.xray || needs.naive || needs.trusttunnel) {
         try { bridgePorts = await invoke("plan_bridge_ports", { needs }); }
-        catch (e) { console.warn("plan_bridge_ports failed", e); }
+        catch { bridgePorts = null; }
         if (!isCurrentNetworkIntent(epoch, "connected") || !connectAttempts.isCurrent(attemptEpoch) || state !== "connecting") return false;
+        if (!bridgePorts) throw new Error(t("sb.err.bridgePorts"));
       }
       // Whether the system supports IPv6 at all. Needed only in TUN: there the core assigns
       // an address to the interface, and on a machine with IPv6 disabled in Windows the whole
@@ -3858,8 +3858,12 @@ async function connectNetwork({ epoch = networkIntentEpoch, operationToken = nul
         warpInfo,
         xray: true,
         bridgePorts,
+        preferredNodeTag: manualProxySelection(src),
         systemIpv6,
       });
+      if (runtimeInfo.deferredSidecars) {
+        toast(t("sb.err.sidecarLimit", { limit: MAX_SIDECARS_PER_KIND }), "warn", 7000);
+      }
       outboundNodes = builtOutboundNodes;
       endpointNodes = builtEndpointNodes;
       const configJson = JSON.stringify(config);

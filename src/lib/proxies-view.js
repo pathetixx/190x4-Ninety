@@ -6,7 +6,7 @@ import {
   pickSelectorNow, pickEffectiveNode,
   lastDelay, gradeDelay,
 } from "/lib/clash-api.js";
-import { getActiveSource, selectableServers } from "/lib/singbox.js";
+import { getActiveSource, MAX_SIDECARS_PER_KIND, selectableServers, sidecarKind } from "/lib/singbox.js";
 import { loadOptions } from "/lib/options.js";
 import { uid } from "/lib/uid.js";
 import { measurementMode, measureServers } from "/lib/server-measurement.js";
@@ -58,7 +58,7 @@ let optimisticUntilTs = 0;
 let lastEffectiveTag = null;
 let sourceGeneration = 0;
 let isStrictPrivacy = () => false;
-let onStrictNodeSelected = null;
+let onRebuildNodeSelected = null;
 
 function strictPrivacyEnabled() {
   try { return isStrictPrivacy() === true; }
@@ -147,11 +147,22 @@ export function snapshotMatchesSource(clashData, nodes) {
   }
 
   if (proxyType(proxy) !== "selector") return false;
-  const expectedTags = nodes.map(n => n.clashTag);
-  const members = selectorMembers(proxy);
-  return ["auto", ...expectedTags].every(tag =>
-    members.includes(tag) && proxies[tag]
-  );
+  const members = new Set(selectorMembers(proxy));
+  if (!members.has("auto") || !proxies.auto) return false;
+  const counts = { naive: 0, trusttunnel: 0 };
+  const started = { naive: 0, trusttunnel: 0 };
+  for (const node of nodes) {
+    const kind = sidecarKind(node);
+    const included = members.has(node.clashTag);
+    if (included && !proxies[node.clashTag]) return false;
+    if (!kind && !included) return false;
+    if (kind) {
+      counts[kind]++;
+      if (included) started[kind]++;
+    }
+  }
+  return Object.keys(counts).every(kind =>
+    started[kind] === Math.min(counts[kind], MAX_SIDECARS_PER_KIND));
 }
 
 export function snapshotCanSelectTag(clashData, nodes, tag) {
@@ -1080,7 +1091,7 @@ async function handleNodeClick(card, onToast) {
     optimisticUntilTs = 0;
     renderStrict(nodes);
     try {
-      await onStrictNodeSelected?.(tag, node);
+      await onRebuildNodeSelected?.(tag, node);
     } catch (e) {
       onToast?.(t("proxies.toastSwitchErr", { err: e?.message || e }), "error", 2500);
     }
@@ -1101,6 +1112,13 @@ async function handleNodeClick(card, onToast) {
   const data = await readMatchingSnapshot(nodes, { attempts: 2 });
   if (generation !== sourceGeneration) return;
   const selector = data?.proxies?.proxy;
+  const deferred = nodes.find(n => n.clashTag === tag && sidecarKind(n));
+  if (deferred && data && !selectorMembers(selector).includes(tag)) {
+    rememberProxySelection(getActiveSource(), tag);
+    optimisticActiveTag = null;
+    await onRebuildNodeSelected?.(tag, deferred);
+    return;
+  }
   if (!data || proxyType(selector) !== "selector" || !snapshotCanSelectTag(data, nodes, tag)) {
     optimisticActiveTag = null;
     onToast?.(t("conn.applyingSettings"), "info", 2400);
@@ -1236,13 +1254,13 @@ export function mountProxiesView({
   invoke: invokeNative,
   onIdleNodeSelected: idleNodeSelected,
   isStrictPrivacy: strictPrivacyGetter,
-  onStrictNodeSelected: strictNodeSelected,
+  onRebuildNodeSelected: rebuildNodeSelected,
 } = {}) {
   if (typeof readConnection === "function") getConnection = readConnection;
   invoke = invokeNative;
   onIdleNodeSelected = idleNodeSelected;
   if (typeof strictPrivacyGetter === "function") isStrictPrivacy = strictPrivacyGetter;
-  onStrictNodeSelected = typeof strictNodeSelected === "function" ? strictNodeSelected : null;
+  onRebuildNodeSelected = typeof rebuildNodeSelected === "function" ? rebuildNodeSelected : null;
 
   const rerender = rerenderProxiesView;
 

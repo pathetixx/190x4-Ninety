@@ -641,6 +641,8 @@ export const uk = {
       unsupported: "Непідтримуваний протокол: {proto}://",
       buildNoSource: "buildConfig: немає джерела",
       buildNoNodes: "buildConfig: порожній список серверів",
+      bridgePorts: "Не вдалося підібрати вільні локальні порти. Перевірте налаштування портів.",
+      sidecarLimit: "Одночасно доступні до {limit} серверів Naive і до {limit} серверів TrustTunnel. Решту можна вибрати вручну.",
       nodeInvalid: "Сервер «{name}»: ядро не прийняло його параметри",
       buildAllNodesInvalid: "У підписці немає придатних серверів: ядро не приймає їхні параметри",
     },

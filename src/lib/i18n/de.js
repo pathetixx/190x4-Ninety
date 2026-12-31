@@ -633,6 +633,8 @@ export const de = {
       unsupported: "Nicht unterstütztes Protokoll: {proto}://",
       buildNoSource: "buildConfig: keine Quelle",
       buildNoNodes: "buildConfig: leere Serverliste",
+      bridgePorts: "Lokale Ports konnten nicht zugewiesen werden. Bitte prüfe die Porteinstellungen.",
+      sidecarLimit: "Bis zu {limit} Naive- und {limit} TrustTunnel-Server sind gleichzeitig verfügbar. Weitere Server kannst du manuell auswählen.",
       nodeInvalid: "Server „{name}“: Der Kern hat seine Parameter abgelehnt",
       buildAllNodesInvalid: "Das Abo enthält keine nutzbaren Server: Der Kern lehnt ihre Parameter ab",
     },

@@ -629,6 +629,8 @@ export const ko = {
       unsupported: "지원되지 않는 프로토콜: {proto}://",
       buildNoSource: "buildConfig: 소스가 없습니다",
       buildNoNodes: "buildConfig: 서버 목록이 비어 있습니다",
+      bridgePorts: "사용 가능한 로컬 포트를 할당하지 못했습니다. 포트 설정을 확인하세요.",
+      sidecarLimit: "Naive 서버 최대 {limit}개와 TrustTunnel 서버 최대 {limit}개를 동시에 사용할 수 있습니다. 다른 서버는 직접 선택하세요.",
       nodeInvalid: "서버 “{name}”: 코어가 매개변수를 거부했습니다",
       buildAllNodesInvalid: "구독에 사용할 수 있는 서버가 없습니다: 코어가 매개변수를 거부합니다",
     },

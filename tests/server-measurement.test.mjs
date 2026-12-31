@@ -280,7 +280,11 @@ test("bridges use planned loopback ports and cancellation during planning starts
   const nodes = rows(5).map(node => ({ ...node, proto: "naive" }));
   const counts = [];
   const invoke = async (cmd, args) => {
-    if (cmd === "plan_bridge_ports") return { naive: 32000 };
+    if (cmd === "plan_bridge_ports") {
+      assert.ok(args.needs.reserved.includes(DEFAULT_OPTIONS.inbound.mixedPort));
+      assert.ok(args.needs.reserved.includes(DEFAULT_OPTIONS.experimental.clashApiPort));
+      return { naive: 32000 };
+    }
     const { spec } = args;
     counts.push(spec.sidecars.length);
     assert.equal(spec.outbounds[0].server, "127.0.0.1");

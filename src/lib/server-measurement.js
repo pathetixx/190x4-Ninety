@@ -54,8 +54,8 @@ async function checkIdleBatch(batch, { id, options, timeoutMs, invoke, current }
       queue.push(part.slice(0, -1));
       part = part.slice(-1);
     }
-    const needs = bridgeNeeds(part);
-    const ports = Object.values(needs).some(Boolean)
+    const needs = bridgeNeeds(part, options);
+    const ports = needs.xray || needs.naive || needs.trusttunnel
       ? await invoke("plan_bridge_ports", { needs }) : undefined;
     if (!current()) return;
     let spec;

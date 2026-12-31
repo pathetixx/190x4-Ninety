@@ -637,6 +637,8 @@ export const it = {
       unsupported: "Protocollo non supportato: {proto}://",
       buildNoSource: "buildConfig: nessuna origine",
       buildNoNodes: "buildConfig: elenco server vuoto",
+      bridgePorts: "Impossibile assegnare porte locali libere. Controlla le impostazioni delle porte.",
+      sidecarLimit: "Puoi usare fino a {limit} server Naive e {limit} server TrustTunnel contemporaneamente. Seleziona gli altri manualmente.",
       nodeInvalid: "Server «{name}»: il core ha rifiutato i suoi parametri",
       buildAllNodesInvalid: "L’abbonamento non ha server utilizzabili: il core rifiuta i loro parametri",
     },

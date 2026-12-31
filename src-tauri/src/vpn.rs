@@ -108,6 +108,7 @@ const LOG_CAP_BYTES: u64 = 8 * 1024 * 1024;
 const DEFAULT_LOG_TAIL_BYTES: u64 = 128 * 1024;
 const MAX_LOG_TAIL_BYTES: u64 = 8 * 1024 * 1024;
 const MAX_SIDECAR_LOG_FILES: usize = 16;
+const MAX_SIDECARS_PER_KIND: usize = 16;
 
 // Level of the app's own line in the engine log. The engines write to the same
 // file in the same format, so lifecycle diagnostics must have a level:
@@ -642,6 +643,19 @@ impl SidecarLogKind {
     }
 }
 
+fn validate_sidecar_counts(specs: &[SidecarSpec]) -> Result<(), String> {
+    for kind in [SidecarLogKind::Naive, SidecarLogKind::TrustTunnel] {
+        let count = specs.iter().filter(|s| s.kind == kind.as_str()).count();
+        if count > MAX_SIDECARS_PER_KIND {
+            return Err(format!(
+                "too many {} sidecars: the maximum is {MAX_SIDECARS_PER_KIND}",
+                kind.as_str()
+            ));
+        }
+    }
+    Ok(())
+}
+
 fn sidecar_log_name(kind: SidecarLogKind, port: u16) -> String {
     format!("{}-{port}.log", kind.as_str())
 }
@@ -790,6 +804,9 @@ fn singbox_cache_path(app: &AppHandle) -> Result<PathBuf, String> {
 
 fn runtime_config_dir(app: &AppHandle) -> Result<PathBuf, String> {
     let dir = crate::app_paths::config_dir(app)?.join("runtime");
+    if crate::app_paths::is_link(&dir) {
+        return Err("runtime config directory is a link".into());
+    }
     std::fs::create_dir_all(&dir).map_err(|e| format!("mkdir: {e}"))?;
     Ok(dir)
 }
@@ -1063,12 +1080,6 @@ async fn spawn_sidecars(
             .filter(|name| sidecar_log_port(name, kind).is_some())
             .cloned()
             .collect();
-        if protected.len() > MAX_SIDECAR_LOG_FILES {
-            return Err(format!(
-                "too many {} sidecars: the maximum is {MAX_SIDECAR_LOG_FILES}",
-                kind.as_str()
-            ));
-        }
         if let Some(dir) = log_dir.as_ref() {
             prune_sidecar_logs(dir, kind, &protected);
         }
@@ -2549,6 +2560,9 @@ async fn start_singbox_inner(
         .filter(|s| !s.trim().is_empty())
         .map(|sj| serde_json::from_str(sj).map_err(|e| format!("sidecars json: {e}")))
         .transpose()?;
+    if let Some(specs) = &sidecar_specs {
+        validate_sidecar_counts(specs)?;
+    }
     *state.runtime_ports.lock_recover() = runtime_ports;
 
     // Two-core: if the config has xhttp nodes, bring up xray BEFORE sing-box
@@ -3063,7 +3077,7 @@ fn is_bridge_config_name(name: &str) -> bool {
     if let Some(probe) = id.strip_prefix("probe-") {
         return probe.len() == 32 && probe.bytes().all(|b| b.is_ascii_hexdigit());
     }
-    !id.starts_with(['0', '+']) && id.parse::<u16>().is_ok()
+    id.len() == 5 && id.parse::<u16>().is_ok_and(|p| BRIDGE_PORTS.contains(&p))
 }
 
 fn is_runtime_config_name(name: &str) -> bool {
@@ -3071,6 +3085,9 @@ fn is_runtime_config_name(name: &str) -> bool {
 }
 
 fn purge_runtime_configs_in(dir: &Path) -> bool {
+    if crate::app_paths::is_link(dir) {
+        return false;
+    }
     let entries = match std::fs::read_dir(dir) {
         Ok(entries) => entries,
         Err(error) => return error.kind() == std::io::ErrorKind::NotFound,
@@ -3927,6 +3944,8 @@ pub struct BridgeNeeds {
     naive: u16,
     #[serde(default)]
     trusttunnel: u16,
+    #[serde(default)]
+    reserved: Vec<u16>,
 }
 
 #[derive(serde::Serialize)]
@@ -3964,10 +3983,22 @@ fn find_free_base(start: u16, count: u16, taken: &mut Vec<(u16, u16)>) -> Result
 
 #[tauri::command]
 pub async fn plan_bridge_ports(needs: BridgeNeeds) -> Result<BridgePorts, String> {
-    let mut taken: Vec<(u16, u16)> = Vec::new();
+    allocate_bridge_ports(needs)
+}
+
+fn allocate_bridge_ports(needs: BridgeNeeds) -> Result<BridgePorts, String> {
+    let mut taken: Vec<_> = needs
+        .reserved
+        .into_iter()
+        .filter(|port| BRIDGE_PORTS.contains(port))
+        .map(|port| (port, port + 1))
+        .collect();
     let xray = find_free_base(31100, needs.xray, &mut taken)?;
     let naive = find_free_base(31200, needs.naive, &mut taken)?;
     let trusttunnel = find_free_base(31300, needs.trusttunnel, &mut taken)?;
+    if taken.iter().any(|&(_, end)| end - 1 > *BRIDGE_PORTS.end()) {
+        return Err("bridge port range exhausted".into());
+    }
     Ok(BridgePorts {
         xray,
         naive,
@@ -4533,6 +4564,7 @@ mod tests {
             "singbox-current.json.bak",
             "naive-profile.txt",
             "naive-99999.json",
+            "naive-2024.json",
             "naive-00001.json",
             "trusttunnel-2024-backup.toml",
             "trusttunnel-backup.toml.bak",
@@ -4550,6 +4582,40 @@ mod tests {
         let before = taken.len();
         assert_eq!(find_free_base(41200, 0, &mut taken).unwrap(), 41200);
         assert_eq!(taken.len(), before);
+    }
+
+    #[test]
+    fn bridge_planner_reserves_inbounds_before_they_are_bound() {
+        let needs = BridgeNeeds {
+            xray: 3,
+            naive: 1,
+            trusttunnel: 1,
+            reserved: vec![31100, 31102, 31200, 31300, u16::MAX],
+        };
+        let plan = allocate_bridge_ports(needs).unwrap();
+        assert!(plan.xray > 31102);
+        assert!(plan.naive > 31200);
+        assert!(plan.trusttunnel > 31300);
+    }
+
+    #[test]
+    fn sidecar_count_is_bounded_per_kind_before_spawn() {
+        let spec = |kind: &str| SidecarSpec {
+            kind: kind.into(),
+            port: 31200,
+            config: String::new(),
+        };
+        for kind in ["naive", "trusttunnel"] {
+            let mut list: Vec<_> = (0..MAX_SIDECARS_PER_KIND).map(|_| spec(kind)).collect();
+            list.push(spec(if kind == "naive" {
+                "trusttunnel"
+            } else {
+                "naive"
+            }));
+            assert!(validate_sidecar_counts(&list).is_ok());
+            list.push(spec(kind));
+            assert!(validate_sidecar_counts(&list).is_err());
+        }
     }
 
     #[test]

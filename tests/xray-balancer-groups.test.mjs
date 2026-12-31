@@ -508,7 +508,7 @@ test("the strict server list saves a clickable member pin without changing the n
   t.after(() => { globalThis.document = previous; });
   globalThis.document = { querySelector: () => screen, getElementById: () => null, addEventListener() {} };
   let clicked;
-  mountProxiesView({ isStrictPrivacy: () => enabled, onStrictNodeSelected: tag => { clicked = tag; } });
+  mountProxiesView({ isStrictPrivacy: () => enabled, onRebuildNodeSelected: tag => { clicked = tag; } });
   assert.equal(nodesFromSource().length, 1);
   enabled = true;
   const rows = nodesFromSource();
