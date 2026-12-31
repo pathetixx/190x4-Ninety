@@ -1,6 +1,6 @@
 import {
   buildConfig,
-  bridgeNeeds,
+  requestBridgePorts,
   MAX_SIDECARS_PER_KIND,
   loadProfiles,
   getActiveProfileId,
@@ -3817,15 +3817,11 @@ async function connectNetwork({ epoch = networkIntentEpoch, operationToken = nul
       // Loopback bridge ports (xhttp/naive/TT): the default 31100+ bases may be
       // taken by a foreign process — Rust picks free ranges with a bind probe.
       // Include inbounds that sing-box has not opened yet.
-      let bridgePorts = null;
       const sourceNodes = src?.kind === "sub" ? src.nodes : src?.profile ? [src.profile] : [];
-      const needs = bridgeNeeds(pinned ? [pinned.value] : sourceNodes, options);
-      if (needs.xray || needs.naive || needs.trusttunnel) {
-        try { bridgePorts = await invoke("plan_bridge_ports", { needs }); }
-        catch { bridgePorts = null; }
-        if (!isCurrentNetworkIntent(epoch, "connected") || !connectAttempts.isCurrent(attemptEpoch) || state !== "connecting") return false;
-        if (!bridgePorts) throw new Error(t("sb.err.bridgePorts"));
-      }
+      const currentAttempt = () => isCurrentNetworkIntent(epoch, "connected")
+        && connectAttempts.isCurrent(attemptEpoch) && state === "connecting";
+      const bridgePorts = await requestBridgePorts(pinned ? [pinned.value] : sourceNodes, options, invoke, currentAttempt);
+      if (!currentAttempt()) return false;
       // Whether the system supports IPv6 at all. Needed only in TUN: there the core assigns
       // an address to the interface, and on a machine with IPv6 disabled in Windows the whole
       // TUN mode failed entirely ("set ipv6 address: Element not found").

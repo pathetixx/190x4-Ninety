@@ -1,4 +1,4 @@
-import { bridgeNeeds, buildIdleProbe } from "/lib/singbox.js";
+import { buildIdleProbe, requestBridgePorts } from "/lib/singbox.js";
 import { DEFAULT_PROBE_URL, fallbackProbeUrl } from "/lib/probe-targets.js";
 
 // An absent or failed live snapshot is never permission to start a direct probe.
@@ -54,9 +54,7 @@ async function checkIdleBatch(batch, { id, options, timeoutMs, invoke, current }
       queue.push(part.slice(0, -1));
       part = part.slice(-1);
     }
-    const needs = bridgeNeeds(part, options);
-    const ports = needs.xray || needs.naive || needs.trusttunnel
-      ? await invoke("plan_bridge_ports", { needs }) : undefined;
+    const ports = await requestBridgePorts(part, options, invoke, current);
     if (!current()) return;
     let spec;
     try { spec = buildIdleProbe(part, options, ports); }

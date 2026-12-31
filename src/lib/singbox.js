@@ -1407,6 +1407,20 @@ export function bridgeNeeds(nodes, options) {
   return needs;
 }
 
+// A live start needs a complete bind probe. Offline config generation can
+// omit the plan and resolve its internal port conflicts deterministically.
+export async function requestBridgePorts(nodes, options, invoke, current) {
+  const needs = bridgeNeeds(nodes, options);
+  const kinds = ["xray", "naive", "trusttunnel"].filter(kind => needs[kind]);
+  if (!kinds.length) return undefined;
+  let plan;
+  try { plan = await invoke("plan_bridge_ports", { needs }); }
+  catch { plan = null; }
+  if (!current()) return undefined;
+  if (kinds.some(kind => !Number.isInteger(plan?.[kind]))) throw new Error(t("sb.err.bridgePorts"));
+  return plan;
+}
+
 function bridgeBases(nodes, options, planned, xray) {
   const needs = bridgeNeeds(nodes);
   if (!xray) needs.xray = 0;
@@ -1415,7 +1429,6 @@ function bridgeBases(nodes, options, planned, xray) {
   for (const [kind, count] of Object.entries(needs)) {
     if (!count) continue;
     const supplied = planned?.[kind];
-    if (planned != null && supplied == null) throw new Error(t("sb.err.bridgePorts"));
     let base = supplied ?? bases[kind];
     if (!Number.isInteger(base) || base < 1) throw new Error(t("sb.err.bridgePorts"));
     // Validate the native answer too. Offline builders have no bind probe

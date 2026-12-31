@@ -276,6 +276,22 @@ test("the connected retry uses fewer live workers and keeps the original session
   assert.equal(maxRetry, 8);
 });
 
+test("incomplete or failed live port allocation never starts a probe", async () => {
+  const nodes = rows(1).map(node => ({ ...node, proto: "naive" }));
+  for (const plan of [null, [], { xray: 31100 }, new Error("unavailable")]) {
+    const calls = [];
+    await assert.rejects(measureServers({
+      ...base, nodes,
+      invoke: async command => {
+        calls.push(command);
+        if (plan instanceof Error) throw plan;
+        return plan;
+      },
+    }));
+    assert.deepEqual(calls, ["plan_bridge_ports"]);
+  }
+});
+
 test("bridges use planned loopback ports and cancellation during planning starts nothing", async () => {
   const nodes = rows(5).map(node => ({ ...node, proto: "naive" }));
   const counts = [];
