@@ -1409,10 +1409,14 @@ export function bridgeNeeds(nodes, options) {
 
 // A live start needs a complete bind probe. Offline config generation can
 // omit the plan and resolve its internal port conflicts deterministically.
-export async function requestBridgePorts(nodes, options, invoke, current) {
+export function requestBridgePorts(nodes, options, invoke, current) {
   const needs = bridgeNeeds(nodes, options);
+  if (!needs.xray && !needs.naive && !needs.trusttunnel) return null;
+  return fetchBridgePorts(needs, invoke, current);
+}
+
+async function fetchBridgePorts(needs, invoke, current) {
   const kinds = ["xray", "naive", "trusttunnel"].filter(kind => needs[kind]);
-  if (!kinds.length) return undefined;
   let plan;
   try { plan = await invoke("plan_bridge_ports", { needs }); }
   catch { plan = null; }

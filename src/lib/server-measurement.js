@@ -54,7 +54,10 @@ async function checkIdleBatch(batch, { id, options, timeoutMs, invoke, current }
       queue.push(part.slice(0, -1));
       part = part.slice(-1);
     }
-    const ports = await requestBridgePorts(part, options, invoke, current);
+    // A native-only probe must enter the backend before a synchronous
+    // source switch can cancel its measurement ID.
+    const planning = requestBridgePorts(part, options, invoke, current);
+    const ports = planning ? await planning : undefined;
     if (!current()) return;
     let spec;
     try { spec = buildIdleProbe(part, options, ports); }

@@ -3820,7 +3820,8 @@ async function connectNetwork({ epoch = networkIntentEpoch, operationToken = nul
       const sourceNodes = src?.kind === "sub" ? src.nodes : src?.profile ? [src.profile] : [];
       const currentAttempt = () => isCurrentNetworkIntent(epoch, "connected")
         && connectAttempts.isCurrent(attemptEpoch) && state === "connecting";
-      const bridgePorts = await requestBridgePorts(pinned ? [pinned.value] : sourceNodes, options, invoke, currentAttempt);
+      const planning = requestBridgePorts(pinned ? [pinned.value] : sourceNodes, options, invoke, currentAttempt);
+      const bridgePorts = planning ? await planning : undefined;
       if (!currentAttempt()) return false;
       // Whether the system supports IPv6 at all. Needed only in TUN: there the core assigns
       // an address to the interface, and on a machine with IPv6 disabled in Windows the whole
