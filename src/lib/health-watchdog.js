@@ -97,12 +97,13 @@ export function initHealthWatchdog({
   const current = (run) => run === generation && !isUpdateInstalling();
   const active = (run) => current(run) && getState() === "connected";
 
-  async function withFrontendRecovery(dataplane, run) {
+  async function withFrontendRecovery(generationAtStart, dataplane, run) {
     const token = typeof beginRuntimeOperation === "function"
       ? await beginRuntimeOperation("frontendRecovery", dataplane)
       : null;
     if (typeof beginRuntimeOperation === "function" && !token) return false;
     try {
+      if (!active(generationAtStart)) return false;
       return await run(token);
     } finally {
       if (token) await completeRuntimeOperation(token);
@@ -134,7 +135,7 @@ export function initHealthWatchdog({
   // entirely (as on sing-box death): an honest error instead of an endless loop.
   async function stopForBridgeLoop(run) {
     if (!active(run)) return;
-    const stopped = await withFrontendRecovery(
+    const stopped = await withFrontendRecovery(run,
       { reason: "bridge_reconnect_budget_exhausted" },
       (operationToken) => shutdownCore(withOperationToken({
         preserveKillSwitch: shouldPreserveKillSwitch(),
@@ -331,7 +332,7 @@ export function initHealthWatchdog({
         // This doesn't double-charge — after a confirmed stop the state
         // is no longer connected, and the tick doesn't enter this branch a second time.
         let restoreAttempted = false;
-        const outcome = await withFrontendRecovery(
+        const outcome = await withFrontendRecovery(run,
           { reason: "process_dead" },
           async (operationToken) => {
             const stopped = await shutdownCore(withOperationToken({
@@ -378,7 +379,7 @@ export function initHealthWatchdog({
         notifyFn("Ninety", tr("conn.xhttpNotify"));
         // reconnectForSourceChange sets needsReconnect itself and calls a reconnect,
         // which brings up sing-box AND xray again from a fresh config.
-        void withFrontendRecovery(
+        void withFrontendRecovery(run,
           { reason: "xhttp_bridge_dead" },
           (operationToken) => reconnectForSourceChange(
             tr("conn.xhttpReconnect"),
@@ -393,7 +394,7 @@ export function initHealthWatchdog({
         if (!active(run)) return;
         toastFn(tr("conn.clientDown"), "warn", 4000, { group: "conn", connecting: true });
         notifyFn("Ninety", tr("conn.clientNotify"));
-        void withFrontendRecovery(
+        void withFrontendRecovery(run,
           { reason: "sidecar_bridge_dead" },
           (operationToken) => reconnectForSourceChange(
             tr("conn.clientReconnect"),

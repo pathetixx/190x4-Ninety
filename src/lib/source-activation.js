@@ -95,6 +95,9 @@ export function createSourceSwitchController({
     if (!target) throw new Error("Active source id is required");
     const selected = normalizeSourceRef(getActiveSource());
     if (sameSourceRef(selected, target)) {
+      // Re-selecting A while B is waiting for IPC withdraws B. Leave an
+      // already running confirmation or rollback for the selected source alone.
+      if (pending?.acquiring && !sameSourceRef(pending.target, target)) cancel();
       return { changed: false, ready: true, target };
     }
 
@@ -107,7 +110,7 @@ export function createSourceSwitchController({
     // Reserve ownership before awaiting IPC for the native token.  Without
     // this placeholder, two rapid clicks could both pass `pending === null`
     // and the older async begin would later overwrite the newer intent.
-    pending = { token, target, fallback, operationToken: null };
+    pending = { token, target, fallback, operationToken: null, acquiring: true };
     const operationToken = typeof beginOperation === "function"
       ? await beginOperation(target, { fallback, token })
       : null;
@@ -119,6 +122,7 @@ export function createSourceSwitchController({
       pending = null;
       return { changed: false, busy: true, target, fallback };
     }
+    pending.acquiring = false;
     pending.operationToken = operationToken;
     applySource(target);
 

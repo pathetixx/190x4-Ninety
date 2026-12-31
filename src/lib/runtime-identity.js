@@ -49,6 +49,11 @@ function runtimeNodeShape(node, semantic = false) {
   const shape = Object.fromEntries(Object.entries(node)
     .filter(([key, value]) => !DISPLAY_ONLY_FIELDS.has(key) && key !== "id" && value !== undefined
       && !(semantic && (key === "raw" || key === "stableId"))));
+  // Share-link fragments contain display names. Keep the rest of the
+  // original input in the fingerprint, including protocol-specific fields.
+  if (typeof shape.raw === "string" && /^[a-z][a-z0-9+.-]*:\/\//i.test(shape.raw)) {
+    shape.raw = shape.raw.split("#", 1)[0];
+  }
   const group = shape.balancer;
   // Only canonicalize the identity. Keep the panel's order for the bridge,
   // and treat round-robin order as part of the actual routing policy.

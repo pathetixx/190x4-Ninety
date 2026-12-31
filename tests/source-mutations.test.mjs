@@ -42,6 +42,21 @@ for (const state of ["connected", "connecting"]) {
   });
 }
 
+test("changing only the share link fragment keeps the session", async () => {
+  const f = fixture();
+  const node = f.sources.get("sub:a").nodes[0];
+  node.raw = "vless://user@old:443#First";
+  await f.controller.run([{ kind: "sub", id: "a" }], () => {
+    node.raw = "vless://user@old:443#Second";
+    node.name = "Second";
+  });
+  assert.equal(f.calls.includes("reconnect"), false);
+  await f.controller.run([{ kind: "sub", id: "a" }], () => {
+    node.raw = "vless://other@old:443#Second";
+  });
+  assert.equal(f.calls.includes("reconnect"), true);
+});
+
 test("refresh inactive source не реконнектит", async () => {
   const f = fixture();
   await f.controller.run([{ kind: "sub", id: "b" }], async () => { f.sources.get("sub:b").nodes[0].host = "new"; });

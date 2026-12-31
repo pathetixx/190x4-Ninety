@@ -2060,9 +2060,6 @@ async function applyActiveSource(kind, id, options = {}) {
   const target = { kind: kind === "sub" ? "sub" : "single", id };
   const request = ++sourceRequestSeq;
   for (let attempt = 0; ; attempt++) {
-    if (sameSourceRef(activeSourceRef(), target)) {
-      return { changed: false, ready: true, target };
-    }
     const shouldReconnect = options.reconnect !== false
       && networkIntent.desired() === "connected";
     const isSub = target.kind === "sub";
@@ -3354,9 +3351,11 @@ function setState(next, opts = {}) {
     // DNS watchdog: if direct DNS goes down mid-session, it switches to a fallback
     // and reconnects (sing-box will reread DNS from the fresh config).
     if (!activeStrictPrivacyRuntime) {
+      const dnsSession = runtimeIdentity.capture();
       startDnsGuard({
         toast,
-        isConnected: () => state === "connected",
+        isConnected: () => state === "connected" && !activeStrictPrivacyRuntime
+          && runtimeIdentity.isCurrent(dnsSession),
         onDnsSwitched: () => reconnectForSourceChange(t("dns.reconnect")),
       });
     } else {

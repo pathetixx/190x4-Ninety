@@ -6,6 +6,28 @@ import {
 } from "/lib/source-activation.js";
 import { createConnectionAttemptGate } from "/lib/connection-attempt.js";
 
+test("A → B → A cancels a late operation token before applying B", async () => {
+  const a = { kind: "single", id: "A" };
+  let active = a;
+  const gate = Promise.withResolvers(), cancelled = [], saves = [];
+  const controller = createSourceSwitchController({
+    getActiveSource: () => active,
+    applySource: source => { active = source; },
+    reconnect: async () => true,
+    persist: source => saves.push(source),
+    beginOperation: () => gate.promise,
+    cancelOperation: token => cancelled.push(token.id),
+  });
+  const pending = controller.activate({ kind: "single", id: "B" });
+  assert.equal((await controller.activate(a)).ready, true);
+  gate.resolve({ id: 1 });
+  assert.equal((await pending).stale, true);
+  assert.deepEqual(cancelled, [1]);
+  assert.deepEqual(saves, []);
+  assert.equal(active, a);
+  assert.equal(controller.isPending(), false);
+});
+
 function harness(initialState) {
   const calls = [];
   let state = initialState;

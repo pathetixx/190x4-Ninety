@@ -4,6 +4,31 @@ import assert from "node:assert/strict";
 globalThis.window = { __TAURI__: { core: { invoke: async () => ({}) } } };
 const { initHealthWatchdog } = await import("/lib/health-watchdog.js");
 
+for (const action of ["stop", "restart", "update"]) {
+  test("late recovery permit is released after " + action, async () => {
+    const entered = deferred(), gate = deferred();
+    let update = false, stops = 0, releases = 0;
+    const guard = initHealthWatchdog({
+      getState: () => "connected", isUpdateInstalling: () => update,
+      setInterval: () => 1, clearInterval: () => {},
+      invoke: async () => ({ singbox_running: false }),
+      beginRuntimeOperation: () => { entered.resolve(); return gate.promise; },
+      completeRuntimeOperation: async () => { releases++; },
+      shutdownCore: async () => { stops++; return false; },
+    });
+    guard.start();
+    const tick = guard.tick();
+    await entered.promise;
+    if (action === "update") update = true;
+    else guard.stop();
+    if (action === "restart") guard.start();
+    gate.resolve({ id: 1 });
+    await tick;
+    assert.equal(stops, 0);
+    assert.equal(releases, 1);
+  });
+}
+
 function deferred() {
   let resolve;
   const promise = new Promise((r) => { resolve = r; });

@@ -78,21 +78,20 @@ async function probe(dns) {
 // if the user disconnected/changed the source during the probe).
 export async function ensureWorkingDirectDns({ toast, onlyIf, runtimeOptions } = {}) {
   const cur = getOptionsSnapshot().dns?.directAddress || "";
+  const valid = () => (!onlyIf || onlyIf()) && (getOptionsSnapshot().dns?.directAddress || "") === cur;
+  if (!valid()) return null;
   const st = await probe(cur);
-  if (st !== "dead") return null; // ok / skip — don't intervene
+  if (st !== "dead" || !valid()) return null;
   // Recheck: we don't switch on a single failure (the network blinked, a packet
   // got lost) — dead is accepted only after two failures in a row.
   if ((await probe(cur)) !== "dead") return null;
-  if (onlyIf && !onlyIf()) return null;
+  if (!valid()) return null;
 
   for (const cand of FALLBACKS) {
     if (cand === cur) continue;
-    if ((await probe(cand)) !== "ok") continue;
-    if (onlyIf && !onlyIf()) return null;
-    // Probes take seconds, and during that time the user may have set the DNS themselves.
-    // onlyIf guards the relevance of the operation, but not the setting value: without this
-    // comparison the watchdog silently put its fallback back over a fresh manual choice.
-    if ((getOptionsSnapshot().dns?.directAddress || "") !== cur) return null;
+    const status = await probe(cand);
+    if (!valid()) return null;
+    if (status !== "ok") continue;
     updateOption("dns.directAddress", cand);
     // The pending build owns a snapshot taken before the asynchronous checks.
     if (runtimeOptions) runtimeOptions.dns.directAddress = cand;
@@ -114,24 +113,28 @@ export async function ensureWorkingDirectDns({ toast, onlyIf, runtimeOptions } =
 // Periodic watchdog while connected. onDnsSwitched(newDns) is called when
 // the resolver was changed (main.js reconnects so that sing-box rereads the DNS).
 let timer = null;
-let inFlight = false;
+let generation = 0;
 
 export function startDnsGuard({ toast, isConnected, onDnsSwitched, intervalMs = 150_000 } = {}) {
   stopDnsGuard();
+  const run = generation;
+  const current = () => run === generation && isConnected?.();
+  let inFlight = false;
   timer = setInterval(async () => {
-    if (inFlight || !isConnected?.()) return;
+    if (inFlight || !current()) return;
     if (Date.now() < allDeadBackoffUntil) return; // after all-dead — back off
     inFlight = true;
     try {
       // ensureWorkingDirectDns itself exits fast on the first ok probe and
       // double-checks before switching — a separate pre-probe isn't needed.
-      const next = await ensureWorkingDirectDns({ toast, onlyIf: isConnected });
-      if (next) onDnsSwitched?.(next);
+      const next = await ensureWorkingDirectDns({ toast, onlyIf: current });
+      if (next && current()) onDnsSwitched?.(next);
     } catch { /* a background task — we don't escalate errors */ }
     finally { inFlight = false; }
   }, intervalMs);
 }
 
 export function stopDnsGuard() {
+  generation++;
   if (timer) { clearInterval(timer); timer = null; }
 }
