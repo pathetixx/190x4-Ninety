@@ -47,6 +47,8 @@ const diskSnapshot = JSON.stringify({
 });
 
 const replaceCalls = [];
+let saves = 0;
+let backup = diskSnapshot;
 async function invokeImpl(cmd, args) {
   if (cmd === "profile_store_load") {
     return { exists: true, schemaVersion: 1, revision: 7, recoveredFromBackup: false, store: liveStore };
@@ -55,8 +57,8 @@ async function invokeImpl(cmd, args) {
     replaceCalls.push(args);
     return { revision: (args?.expectedRevision ?? 0) + 1 };
   }
-  if (cmd === "state_backup_load") return diskSnapshot;
-  if (cmd === "state_backup_save") return;
+  if (cmd === "state_backup_load") return backup;
+  if (cmd === "state_backup_save") { saves++; return; }
   throw new Error(`unexpected invoke: ${cmd}`);
 }
 globalThis.window = {
@@ -65,7 +67,46 @@ globalThis.window = {
 };
 
 const { initializeProfileStore, loadProfilesFromStore } = await import("/lib/profile-store.js");
-const { restoreIfEmpty, storageIntegrity } = await import("/lib/state-backup.js");
+const { restoreIfEmpty, storageIntegrity, recoverOnLaunch, backupNow } = await import("/lib/state-backup.js");
+
+test("запуск ждёт восстановления перед определением региона и записью копий", async () => {
+  const { updateOption } = await import("/lib/options.js");
+  const gate = Promise.withResolvers();
+  let reloads = 0, defaults = 0;
+  const run = () => recoverOnLaunch({
+    initialize: async () => {
+      await gate.promise;
+      await initializeProfileStore({ invoke: invokeImpl, storage: localStorage });
+    },
+    prepare: () => { defaults++; updateOption("region", "global"); },
+    reload: () => { reloads++; },
+  });
+  const pending = run();
+  await backupNow();
+  assert.equal(defaults, 0);
+  gate.resolve();
+  assert.equal(await pending, true);
+  assert.equal(reloads, 1);
+  assert.equal(defaults, 0);
+  assert.equal(localStorage.getItem("ninety.mode"), "tun");
+  const opts = JSON.parse(localStorage.getItem("ninety.options.v1"));
+  assert.ok(opts.privacy.strictTunnel && opts.general.killSwitch);
+  await backupNow();
+  assert.equal(saves, 0);
+  localStorage.clear();
+  sessionStorage.clear();
+  backup = "broken";
+  assert.equal(await run(), true);
+  await backupNow();
+  assert.equal(defaults, 0);
+  assert.equal(saves, 0);
+  backup = null;
+  assert.equal(await run(), false);
+  assert.equal(defaults, 1);
+  await backupNow();
+  assert.equal(saves, 1);
+  backup = diskSnapshot;
+});
 
 test("потеря WebView-хранилища при живом Rust-сторе возвращает настройки, но не профили", async () => {
   await initializeProfileStore({ invoke: invokeImpl, storage: localStorage });

@@ -68,6 +68,27 @@ function snapshot({ includeUpdateResume = false } = {}) {
 }
 
 let backupInFlight = Promise.resolve();
+let backupsPaused = false;
+
+// Keep the window responsive for Portable unlock, but never let first-run
+// defaults or a timer win the race with a pending (or failed) restore.
+export async function recoverOnLaunch({ initialize, prepare, reload }) {
+  backupsPaused = true;
+  try {
+    await initialize();
+    if (await restoreIfEmpty({ strict: true })) {
+      reload();
+      return true;
+    }
+    if (profileStoreIsDegraded()) return true;
+    await prepare();
+    backupsPaused = false;
+    return false;
+  } catch {
+    emitBackupEvent("ninety:state-backup-error", { reason: "startup_restore" });
+    return true;
+  }
+}
 // How many failures in a row we count as "the safety net is dead". One failure can be
 // transient (the file is locked by an antivirus), three in a row is already a state.
 const BACKUP_FAILURE_ALERT_AT = 3;
@@ -93,6 +114,9 @@ function restorePendingResume() {
 }
 
 export function backupNow({ includeUpdateResume = false, strict = false } = {}) {
+  if (backupsPaused) {
+    return strict ? Promise.reject(new Error("state recovery incomplete")) : Promise.resolve();
+  }
   // Each request gets its own Promise: OTA won't start the installation until
   // exactly its snapshot is written after a possible regular backup in the queue.
   backupInFlight = backupInFlight.catch(() => {}).then(async () => {
@@ -185,7 +209,7 @@ export function unwrapSnapshotEnvelope(parsed) {
 
 // true → the keys were restored; the caller does location.reload() so that all
 // modules reread localStorage from scratch (theme/language/options are read on load).
-export async function restoreIfEmpty() {
+export async function restoreIfEmpty({ strict = false } = {}) {
   const integrity = storageIntegrity();
   if (integrity.profiles && integrity.settings) return false;
   // A guard against an endless loop: a snapshot with ninety.* keys but without a single CORE_KEY
@@ -195,12 +219,21 @@ export async function restoreIfEmpty() {
   const ATTEMPT_KEY = "ninety.restore.attempted";
   try { if (sessionStorage.getItem(ATTEMPT_KEY) === "1") return false; } catch {}
   let raw;
-  try { raw = await invoke("state_backup_load"); } catch { return false; }
+  try { raw = await invoke("state_backup_load"); } catch (error) {
+    if (strict) throw error;
+    return false;
+  }
   if (!raw) return false;
   let parsed;
-  try { parsed = JSON.parse(raw); } catch { return false; }
+  try { parsed = JSON.parse(raw); } catch (error) {
+    if (strict) throw error;
+    return false;
+  }
   const snap = unwrapSnapshotEnvelope(parsed);
-  if (!validateSnapshot(snap)) return false;
+  if (!validateSnapshot(snap)) {
+    if (strict) throw new Error("invalid state backup");
+    return false;
+  }
   // Recheck after IPC: the live stores may have changed while reading the backup.
   const native = profileStoreHasBackend();
   const live = storageIntegrity();
@@ -226,6 +259,7 @@ export async function restoreIfEmpty() {
     for (const [k, v] of before) {
       try { if (v == null) localStorage.removeItem(k); else localStorage.setItem(k, v); } catch {}
     }
+    if (strict) throw new Error("state restore failed");
     return false;
   }
   let restored = 0;

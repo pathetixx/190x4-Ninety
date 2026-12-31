@@ -180,6 +180,7 @@ let persistedStore = false;
 let writeFailure = null;
 let initPromise = null;
 let writeChain = Promise.resolve();
+const pendingImports = new Set();
 // How many "Clear" operations are in flight right now. A write queued during this time carries
 // the state from before the clear and, if it ran after it, would bring the deleted
 // subscriptions (with URLs and tokens) back to disk.
@@ -319,12 +320,34 @@ async function replaceBackend(payload, expectedRevision) {
 
 // quietTooLarge — the caller will explain the size refusal itself (the add window);
 // other write refusals are still reported with the shared notification.
-function enqueuePersist({ notify = true, quietTooLarge = false } = {}) {
+function enqueuePersist({ notify = true, quietTooLarge = false, batch = null } = {}) {
   if (clearsInFlight > 0) return Promise.resolve({ revision, persisted: false, superseded: true });
   const payload = storePayload();
+  // Snapshots queued during an import cannot see its rows yet. Carry only
+  // committed batches forward, so a later save neither loses nor revives rows.
+  const earlier = [...pendingImports];
+  if (batch) pendingImports.add(batch);
   const task = writeChain
     .catch(() => {})
-    .then(() => replaceBackend(payload, revision));
+    .then(async () => {
+      try {
+        for (const previous of earlier) {
+          if (previous.committed) payload.profiles = payload.profiles.concat(previous.rows);
+        }
+        if (batch) payload.profiles = payload.profiles.concat(batch.rows);
+        const result = await replaceBackend(payload, revision);
+        if (batch && result.persisted) {
+          batch.committed = true;
+          pendingImports.delete(batch);
+          state = { ...state, profiles: state.profiles.concat(batch.rows) };
+          emit("ninety:profile-store-changed", { revision });
+          if (clearsInFlight) return { persisted: false, superseded: true };
+        }
+        return result;
+      } finally {
+        if (batch) pendingImports.delete(batch);
+      }
+    });
   writeChain = task.then(
     () => { writeFailure = null; },
     error => {
@@ -527,6 +550,16 @@ export function loadProfilesFromStore() {
 export function saveProfilesToStore(list) {
   syncLegacyBeforeReady();
   publish({ ...state, profiles: list });
+}
+
+export async function appendProfilesToStore(rows) {
+  if (!profileStoreHasBackend()) {
+    saveProfilesToStore(loadProfilesFromStore().concat(rows));
+    return { persisted: true };
+  }
+  if (!initialized && initPromise) await initPromise;
+  if (!initialized || !backendEnabled || backendDegraded) return { persisted: false };
+  return settledPersist({ quietTooLarge: true, batch: { rows: clone(rows), committed: false } });
 }
 
 // An editor waits for its own write before reconnecting. On refusal restore

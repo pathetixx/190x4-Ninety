@@ -35,6 +35,7 @@ import {
 import { parseWireguardConf } from "/lib/protocol-parsers.js";
 import { parseOpenvpnConf } from "/lib/openvpn.js";
 import {
+  appendProfilesToStore,
   getActiveKindFromStore,
   getActiveProfileIdFromStore,
   getActiveSubscriptionIdFromStore,
@@ -2216,8 +2217,8 @@ export function addProfileFromVless(raw) {
 }
 
 // A universal adder — works for any supported protocol.
-function storeProfile(parsed) {
-  const [{ id }] = addParsedProfiles([parsed]);
+async function storeProfile(parsed) {
+  const [{ id }] = await addParsedProfiles([parsed]);
   return { id, profile: parsed };
 }
 
@@ -2227,9 +2228,17 @@ export function addProfileFromLink(raw) {
 
 // A single Clash file can contain hundreds of servers. Save one snapshot
 // instead of cloning and serializing the entire store for every row.
-export function addParsedProfiles(profiles) {
+export async function addParsedProfiles(profiles) {
   const added = profiles.map(profile => ({ ...profile, id: uid("p_") }));
-  if (added.length) saveProfiles(loadProfiles().concat(added));
+  if (added.length) {
+    const result = await appendProfilesToStore(added);
+    if (!result.persisted) {
+      const code = result.error?.code || "write";
+      const error = new Error(t(code === "too_large" ? "store.tooLargeDesc" : "store.errorTitle"));
+      error.code = code;
+      throw error;
+    }
+  }
   return added;
 }
 
@@ -2241,16 +2250,16 @@ export function addTrustTunnelFromToml(tomlText, displayName) {
 // Importing WireGuard / AmneziaWG from a .conf. Also returns ignored — lines
 // of the file that didn't carry over into the profile: the user is told about them, otherwise
 // the tunnel silently behaves differently than in the client the config came from.
-export function addWireguardFromConf(confText, displayName) {
+export async function addWireguardFromConf(confText, displayName) {
   const parsed = parseWireguardConf(confText, displayName);
-  const stored = storeProfile(parsed);
+  const stored = await storeProfile(parsed);
   return { ...stored, ignored: parsed.ignored || [] };
 }
 
 // The original .ovpn stays in the profile for export; only the options go into the core.
-export function addOpenvpnFromConf(confText, displayName, credentials = {}) {
+export async function addOpenvpnFromConf(confText, displayName, credentials = {}) {
   const parsed = parseOpenvpnConf(confText, displayName, credentials);
-  const stored = storeProfile(parsed);
+  const stored = await storeProfile(parsed);
   return { ...stored, ignored: parsed.ignored || [] };
 }
 

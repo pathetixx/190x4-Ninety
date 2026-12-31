@@ -248,12 +248,23 @@ fn state_backup_load_blocking(app: AppHandle) -> Result<Option<String>, String> 
     let primary = read_snapshot(&app, &path);
     let backup_path = path.with_extension("json.bak");
     let backup = read_snapshot(&app, &backup_path);
-    let migration_backup = read_snapshot(&app, &path.with_extension("json.legacy.bak"));
-    Ok(primary.or(backup).or(migration_backup).or_else(|| {
+    let migration_path = path.with_extension("json.legacy.bak");
+    let migration_backup = read_snapshot(&app, &migration_path);
+    let restored = primary.or(backup).or(migration_backup).or_else(|| {
         let bytes = std::fs::read(path.with_extension("json.tmp")).ok()?;
         let raw = String::from_utf8(crate::secrets::open_for_app(&app, &bytes).ok()?).ok()?;
         valid_snapshot_str(&raw).then_some(raw)
-    }))
+    });
+    // No readable copy is different from a fresh install. Do not let a
+    // transient read failure rotate good snapshots out of the backup set.
+    if restored.is_none()
+        && [path, backup_path, migration_path]
+            .iter()
+            .any(|file| file.try_exists().unwrap_or(true))
+    {
+        return Err("state backup unavailable".into());
+    }
+    Ok(restored)
 }
 
 /// Explicit private wipe: the frontend has already deleted the localStorage profiles, here we erase

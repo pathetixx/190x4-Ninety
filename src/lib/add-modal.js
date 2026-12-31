@@ -293,7 +293,7 @@ export async function importAddInput(raw, userOverride = {}) {
   }
 
   if (decision.kind === "config") {
-    const { id, profile } = addProfileFromVless(decision.content);
+    const { id, profile } = await addProfileFromVless(decision.content);
     return {
       type: "config",
       message: t("add.msgConfig", { name: profile.name }),
@@ -302,7 +302,7 @@ export async function importAddInput(raw, userOverride = {}) {
   }
 
   if (decision.kind === "tt-toml") {
-    const { id, profile } = addTrustTunnelFromToml(decision.content, userOverride.name || "");
+    const { id, profile } = await addTrustTunnelFromToml(decision.content, userOverride.name || "");
     return {
       type: "config",
       message: t("add.msgTt", { name: profile.name }),
@@ -311,7 +311,7 @@ export async function importAddInput(raw, userOverride = {}) {
   }
 
   if (decision.kind === "wg-conf") {
-    const { id, profile, ignored } = addWireguardFromConf(decision.content, userOverride.name || "");
+    const { id, profile, ignored } = await addWireguardFromConf(decision.content, userOverride.name || "");
     return {
       type: "config",
       message: t("add.msgWg", { name: profile.name }),
@@ -324,7 +324,7 @@ export async function importAddInput(raw, userOverride = {}) {
   }
 
   if (decision.kind === "ovpn-conf") {
-    const { id, profile, ignored } = addOpenvpnFromConf(decision.content, userOverride.name || "", userOverride);
+    const { id, profile, ignored } = await addOpenvpnFromConf(decision.content, userOverride.name || "", userOverride);
     return {
       type: "config",
       message: t("add.msgOvpn", { name: profile.name }),
@@ -338,7 +338,7 @@ export async function importAddInput(raw, userOverride = {}) {
     // AmneziaVPN key: it contains ready .conf / Xray config files. Non-portable
     // lines and unsupported protocols are shown by the caller, as with .conf.
     const { profiles, ignored, unsupported, name } = await parseAmneziaKey(decision.content, userOverride.name || "", userOverride);
-    const added = addParsedProfiles(profiles);
+    const added = await addParsedProfiles(profiles);
     return {
       type: profiles.length > 1 ? "list" : "config",
       message: t("add.msgAmnezia", { name }),
@@ -355,7 +355,7 @@ export async function importAddInput(raw, userOverride = {}) {
       : parseSubscriptionEntries(decision.content);
     if (!profiles.length) throw new Error(emptyConfigMessage(decision.format, pinRejected) || t("add.errNoConfigs"));
     if (pinRejected) toast(t("subs.unsupportedPin"), "warn", 6000);
-    const added = addParsedProfiles(profiles);
+    const added = await addParsedProfiles(profiles);
     // Deterministically activate the first profile of exactly this import.
     return {
       type: "list",

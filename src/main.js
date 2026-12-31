@@ -34,7 +34,7 @@ import {
 import { createSubscriptionAutoRefresh } from "/lib/subscription-auto-refresh.js";
 import { prepareManualRefresh } from "/lib/subscription-manual-refresh.js";
 import { loadOptions, getOptionsSnapshot, saveOptions, takeLegacyLanCredentials, updateOption } from "/lib/options.js";
-import { backupForUpdate, backupNow, backupSoon, restoreIfEmpty } from "/lib/state-backup.js";
+import { backupForUpdate, backupNow, backupSoon, recoverOnLaunch } from "/lib/state-backup.js";
 import { mountSettings } from "/lib/settings-view.js";
 import { pathNeedsRestart } from "/lib/restart-policy.js";
 import { a11ySwitch } from "/lib/switch-a11y.js";
@@ -251,17 +251,20 @@ async function unlockPortableSecretsForRecovery() {
   }
 }
 
-const restoreStateOnLaunch = (async () => {
-  try {
+const restoreStateOnLaunch = recoverOnLaunch({
+  initialize: async () => {
     await unlockPortableSecretsForRecovery();
     await initializeProfileStore({ invoke, storage: localStorage });
-    if (await restoreIfEmpty()) {
-      location.reload();
-      return true;
+  },
+  prepare: async () => {
+    await migrateLanCredentials();
+    if (!localStorage.getItem("ninety.region.detected") && !isOnboardingDone()) {
+      updateOption("region", detectRegion());
+      localStorage.setItem("ninety.region.detected", "1");
     }
-  } catch {}
-  return false;
-})();
+  },
+  reload: () => location.reload(),
+});
 
 // ── Theme switcher ──────────────────────────────────────────
 const THEME_KEY = "ninety.theme";
@@ -2609,11 +2612,6 @@ document.getElementById("onboarding-screen")?.addEventListener("click", async (e
     openAddModal();
   }
 });
-// First launch: the region is preselected by time zone (once; a returning user's choice isn't touched).
-if (!localStorage.getItem("ninety.region.detected") && !isOnboardingDone()) {
-  updateOption("region", detectRegion());
-  localStorage.setItem("ninety.region.detected", "1");
-}
 
 // Live re-render on a language change: static strings of index.html + the home screen's dynamic parts.
 onLangChange(() => {
@@ -4643,7 +4641,7 @@ async function bootstrapNetworkRuntime() {
 // in plain text in localStorage. We move them into the backend storage and
 // rewrite the settings without them. This comes before bootstrap: the first
 // connection must find the pair at the backend, otherwise the neighbors' inbound will close.
-(async () => {
+async function migrateLanCredentials() {
   const legacy = takeLegacyLanCredentials();
   if (!legacy) return;
   try {
@@ -4652,7 +4650,7 @@ async function bootstrapNetworkRuntime() {
   } catch (e) {
     console.warn("LAN credentials migration failed", e?.message || e);
   }
-})();
+}
 
 bootstrapNetworkRuntime();
 
@@ -4661,6 +4659,7 @@ bootstrapNetworkRuntime();
 // we pull the actual state into options here.
 (async () => {
   try {
+    if (await restoreStateOnLaunch) return;
     const enabled = await invoke("autostart_is_enabled");
     const opts = loadOptions();
     if (typeof enabled === "boolean" && opts.general?.autostart !== enabled) {
