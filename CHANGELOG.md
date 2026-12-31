@@ -6,6 +6,48 @@ Every release, newest first — the same notes the app shows in its update windo
 
 Все релизы, свежие сверху — те же заметки, что приложение показывает в окне обновления.
 
+## v0.29.4 — 2026-12-31
+
+## English
+
+- If your settings disappear, Ninety now restores them from backup even when your profiles are still available.
+- Ninety keeps the original backup intact if it can’t read it at startup.
+- Imported profiles appear in the list and become available for connection only after Ninety saves them successfully.
+- When you switch quickly between profiles or subscriptions, your last choice takes effect.
+- Renaming a server in a subscription no longer interrupts your connection.
+- Late connection and DNS checks from a previous session can no longer disconnect you or change your DNS server.
+- If the VPN, DPI Bypass or Secure DNS fails to restart after an update, Ninety keeps making backups and tries again on the next launch.
+- Disconnecting manually cancels a pending VPN reconnect after an update.
+- Large Naive and TrustTunnel subscriptions now work, with priority given to servers you select or use in routing rules.
+- You can connect to any other server in the subscription by selecting it in the app or from the tray.
+- Fixed connection failures caused by local port conflicts with Xray, Naive and TrustTunnel.
+- Invalid Xray entries and VLESS IDs no longer block the import of other working servers.
+- Ninety warns you when it skips VLESS profiles with unsupported encryption during export to sing-box.
+- Ninety can now finish restoring Windows proxy settings after an interruption without reactivating a disabled proxy.
+- Cleaning up temporary files now preserves your own Naive and TrustTunnel configurations.
+- When Ninety temporarily switches to the system proxy at startup, it shows the active mode and remembers TUN for the next launch.
+- Declining the administrator prompt at startup no longer triggers a second prompt.
+
+## Русский
+
+- Если настройки пропали, Ninety теперь восстанавливает их из резервной копии, даже когда профили остались на месте.
+- Если при запуске не удалось прочитать резервную копию, Ninety оставляет её без изменений.
+- Импортированные профили появляются в списке и становятся доступны для подключения только после успешного сохранения.
+- При быстром переключении между профилями или подписками Ninety учитывает ваш последний выбор.
+- Переименование сервера в подписке больше не прерывает соединение.
+- Запоздалые проверки связи и DNS из прошлого сеанса больше не могут прервать текущее подключение или сменить DNS-сервер.
+- Если после обновления VPN, DPI-обход или защищённый DNS не удалось восстановить, Ninety продолжит делать резервные копии и повторит попытку при следующем запуске.
+- Отключение вручную отменяет запланированное повторное подключение VPN после обновления.
+- Большие подписки Naive и TrustTunnel теперь работают, а приоритет получают серверы, которые вы выбрали вручную или указали в правилах маршрутизации.
+- К любому другому серверу из подписки можно подключиться, выбрав его в приложении или из трея.
+- Исправлены сбои подключения из-за конфликтов локальных портов с Xray, Naive и TrustTunnel.
+- Записи Xray с ошибками и неверные идентификаторы VLESS больше не мешают импорту остальных рабочих серверов.
+- При экспорте в sing-box Ninety предупреждает, если пропускает профили VLESS с неподдерживаемым шифрованием.
+- Ninety теперь может завершить прерванное восстановление настроек прокси Windows, не включая ранее отключённый прокси.
+- При очистке временных файлов Ninety теперь сохраняет ваши конфигурации Naive и TrustTunnel.
+- Если при запуске Ninety временно переходит на системный прокси, приложение показывает текущий режим и запоминает выбор TUN для следующего запуска.
+- Если при запуске отклонить запрос прав администратора, второй запрос больше не появится.
+
 ## v0.29.3 — 2026-12-29
 
 ## English
