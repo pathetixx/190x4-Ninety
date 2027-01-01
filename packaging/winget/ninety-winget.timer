@@ -1,0 +1,10 @@
+[Unit]
+Description=Check for successful Ninety releases every five minutes
+
+[Timer]
+OnBootSec=2min
+OnUnitInactiveSec=5min
+AccuracySec=15s
+
+[Install]
+WantedBy=timers.target

@@ -1,0 +1,27 @@
+[Unit]
+Description=Submit verified Ninety releases to WinGet
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=oneshot
+WorkingDirectory=/usr/local/lib/ninety-winget
+ExecStart=/usr/bin/python3 -I -B -u /usr/local/lib/ninety-winget/submit.py --submit
+TimeoutStartSec=5min
+Environment=GH_CONFIG_DIR=%h/.config/gh GH_PROMPT_DISABLED=1 GH_NO_UPDATE_NOTIFIER=1 GH_TELEMETRY=0
+ProtectSystem=strict
+ProtectHome=tmpfs
+BindReadOnlyPaths=%h/.config/gh
+PrivateDevices=yes
+PrivateTmp=yes
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictNamespaces=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+UMask=0077
+Nice=10
+CPUQuota=30%
+MemoryMax=192M
